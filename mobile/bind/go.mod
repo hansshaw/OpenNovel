@@ -8,7 +8,7 @@ require (
 	github.com/gofrs/flock v0.13.2 // indirect
 	// Match the runtime compatibility pair documented in the root go.mod.
 	github.com/voocel/agentcore v1.8.3 // indirect
-	github.com/voocel/litellm v1.8.11 // indirect
+	github.com/voocel/litellm v1.9.6 // indirect
 	golang.org/x/image v0.48.0 // indirect
 	golang.org/x/mobile v0.0.0-20261011034528-197770444867 // indirect
 	golang.org/x/mod v0.43.0 // indirect
