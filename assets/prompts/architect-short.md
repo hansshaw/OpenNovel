@@ -138,6 +138,8 @@
 - rule
 - boundary
 
+如有分章揭示或局部适用的规则，可加 `start_chapter`、`end_chapter`（含首尾）与 `keywords`（专名或别名数组）；在每个生效章都必须看到的规则可标 `always_include: true`。已有 `id` 在修订时沿用。
+
 要求：
 
 - 只保留必要规则，避免为短篇过度设计世界

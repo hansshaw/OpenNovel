@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -19,6 +20,7 @@ import android.provider.Settings;
 import android.util.Base64;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
@@ -296,7 +298,36 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    @SuppressWarnings("deprecation")
+    private void applySystemBarColors(int top, int bottom) {
+        if (isFinishing() || isDestroyed()) return;
+        boolean lightStatus = Color.luminance(top) > 0.179f;
+        boolean lightNav = Color.luminance(bottom) > 0.179f;
+        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{top, bottom}));
+        web.setBackgroundColor(top);
+        if (Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(top);
+            getWindow().setNavigationBarColor(bottom);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                int status = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+                int nav = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance((lightStatus ? status : 0) | (lightNav ? nav : 0), status | nav);
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            int status = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR, nav = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            decor.setSystemUiVisibility((decor.getSystemUiVisibility() & ~(status | nav)) | (lightStatus ? status : 0) | (lightNav ? nav : 0));
+        }
+    }
+
     public final class NativeBridge {
+        @JavascriptInterface public void setSystemBarColors(String top, String bottom) {
+            if (top == null || bottom == null || !top.matches("#[0-9a-fA-F]{6}") || !bottom.matches("#[0-9a-fA-F]{6}")) return;
+            runOnUiThread(() -> applySystemBarColors(Color.parseColor(top), Color.parseColor(bottom)));
+        }
         @JavascriptInterface public void openBackgroundSettings() { runOnUiThread(MainActivity.this::showBackgroundSettings); }
         private String exportId;
         private File pending;

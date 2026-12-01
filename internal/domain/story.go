@@ -186,7 +186,38 @@ func FlattenOutline(volumes []VolumeOutline) []OutlineEntry {
 
 // WorldRule 世界观规则条目。
 type WorldRule struct {
-	Category string `json:"category"` // magic / technology / geography / society / other
-	Rule     string `json:"rule"`     // 规则描述
-	Boundary string `json:"boundary"` // 不可违反的边界
+	Category      string   `json:"category"` // magic / technology / geography / society / other
+	Rule          string   `json:"rule"`     // 规则描述
+	Boundary      string   `json:"boundary"` // 不可违反的边界
+	ID            string   `json:"id,omitempty"`
+	Keywords      []string `json:"keywords,omitempty"`      // 人物、地点或别名等本章触发词
+	StartChapter  int      `json:"start_chapter,omitempty"` // 首尾章均包含，0 表示该端不限
+	EndChapter    int      `json:"end_chapter,omitempty"`
+	AlwaysInclude bool     `json:"always_include,omitempty"` // 生效章内优先于写作预算
+}
+
+func (r WorldRule) AppliesToChapter(chapter int) bool {
+	return (r.StartChapter == 0 || r.StartChapter <= chapter) && (r.EndChapter == 0 || chapter <= r.EndChapter)
+}
+
+// ValidateWorldRules checks optional activation metadata without changing legacy rules.
+func ValidateWorldRules(rules []WorldRule) error {
+	ids := make(map[string]bool)
+	for i, rule := range rules {
+		if rule.StartChapter < 0 || rule.EndChapter < 0 || (rule.EndChapter > 0 && rule.EndChapter < rule.StartChapter) {
+			return fmt.Errorf("world_rules[%d] 生效章区间无效", i)
+		}
+		if rule.ID != "" {
+			if strings.TrimSpace(rule.ID) != rule.ID || ids[rule.ID] {
+				return fmt.Errorf("world_rules[%d] 的 id %q 无效或重复", i, rule.ID)
+			}
+			ids[rule.ID] = true
+		}
+		for _, keyword := range rule.Keywords {
+			if strings.TrimSpace(keyword) == "" {
+				return fmt.Errorf("world_rules[%d] 包含空关键词", i)
+			}
+		}
+	}
+	return nil
 }

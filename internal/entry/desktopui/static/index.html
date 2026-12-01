@@ -70,15 +70,6 @@
 
         <main class="content">
           <div class="alert hidden" id="alert" role="status"></div>
-          <details open class="panel style-reference-panel hidden" id="style-reference-panel" aria-label="创作引用的共享风格库">
-            <summary class="style-reference-summary hidden" id="style-reference-summary">风格库引用 <span>展开配置与管理</span></summary>
-            <div class="style-reference-content">
-            <div class="panel-heading"><div><span class="kicker">SHARED STYLE REFERENCES</span><h3>风格库引用</h3></div><button class="text-button" type="button" data-go-view="style">管理共享风格库 →</button></div>
-            <p class="hint">勾选已完成蒸馏的风格条目（最多 20 个），保存后用于本项目后续模型请求；可以在创作期间调整，已完成正文保持原样。</p>
-            <div class="style-reference-list" id="style-reference-list"><p class="empty-state">正在读取本项目的风格引用……</p></div>
-            <div class="style-reference-actions"><p class="form-status" id="style-reference-status" role="status" aria-live="polite"></p><button class="secondary-button" id="save-style-references" type="button" disabled>保存风格引用</button></div>
-            </div>
-          </details>
 
           <section class="view" id="view-overview">
             <div class="workflow-banner panel">
@@ -90,7 +81,7 @@
               <div class="workflow-steps" aria-label="创作流程">
                 <span data-step="0">01 规划</span><span data-step="1">02 确认</span><span data-step="2">03 写作</span><span data-step="3">04 验收</span>
               </div>
-              <div class="button-row"><button class="secondary-button" id="go-planning" type="button">查看规划</button><button class="secondary-button" id="go-latest" type="button">阅读最新章节</button></div>
+              <div class="button-row"><button class="primary-button hidden" id="go-configure-writer" type="button">配置文本模型</button><button class="secondary-button" id="go-planning" type="button">查看规划</button><button class="secondary-button" id="go-latest" type="button">阅读最新章节</button></div>
             </div>
 
             <div class="metrics">
@@ -150,6 +141,17 @@
               </section>
             </div>
 
+            <div id="overview-style-slot">
+              <details open class="panel style-reference-panel hidden" id="style-reference-panel" aria-label="创作引用的共享风格库">
+                <summary class="style-reference-summary hidden" id="style-reference-summary">风格库引用 <span>展开配置与管理</span></summary>
+                <div class="style-reference-content">
+                  <div class="panel-heading"><div><span class="kicker">SHARED STYLE REFERENCES</span><h3>风格库引用</h3></div><button class="text-button" type="button" data-go-view="style">管理共享风格库 →</button></div>
+                  <p class="hint">勾选已完成蒸馏的风格条目（最多 20 个），保存后用于本项目后续模型请求；可以在创作期间调整，已完成正文保持原样。</p>
+                  <div class="style-reference-list" id="style-reference-list"><p class="empty-state">正在读取本项目的风格引用……</p></div>
+                  <div class="style-reference-actions"><p class="form-status" id="style-reference-status" role="status" aria-live="polite"></p><button class="secondary-button" id="save-style-references" type="button" disabled>保存风格引用</button></div>
+                </div>
+              </details>
+            </div>
             <section class="panel action-panel">
               <div class="panel-heading"><div><span class="kicker">AUTHOR'S DESK</span><h3>运行控制与作者干预</h3></div><span class="muted" id="phase-label"></span></div>
               <div class="button-row">
@@ -327,8 +329,9 @@
           </section>
 
           <section class="view hidden" id="view-chapters">
+            <div id="chapter-style-slot"></div>
             <div class="section-heading">
-              <div><p class="muted">目录、正文与指令分别滚动；未保存修改在切章时保留。</p><div class="button-row"><span class="soft-badge" id="workbench-plan-state">等待规划</span><button class="text-button" type="button" data-go-view="planning">审查目录与设定 →</button></div></div>
+              <div><p class="muted">目录、正文与指令分别滚动；未保存修改在切章时保留。</p><div class="button-row"><span class="soft-badge" id="workbench-plan-state">等待规划</span><button class="text-button" type="button" data-go-view="planning">审查目录与设定 →</button><button class="text-button" id="open-chapter-audit" type="button">本章设定与评审 →</button></div></div>
               <div class="batch-controls"><label>本批次章节数<input id="batch-count" type="number" min="1" max="100" value="1" /></label><button class="primary-button" id="start-batch" type="button">开始正文批次 →</button></div>
             </div>
             <div class="chapter-workspace-shell">
@@ -359,6 +362,7 @@
                 <details class="reader-notes" id="reader-notes-wrap"><summary>章节摘要与评审</summary><div id="reader-notes"></div></details>
                 </div>
               </article>
+              <dialog id="chapter-focus-dialog" role="presentation">
               <section class="panel chapter-editor hidden" id="chapter-editor" aria-labelledby="chapter-editor-title">
                 <h3 id="chapter-editor-title">编辑章节规划与正文</h3>
                 <div class="chapter-draft-recovery hidden" id="chapter-draft-recovery" role="status">
@@ -375,12 +379,23 @@
                     </div>
                     <div class="button-row"><button class="secondary-button" id="save-chapter-plan" type="button">保存规划与标题</button></div>
                   </details>
-                  <label class="chapter-content-label">当前正式版正文<textarea id="edit-chapter-content" rows="16" spellcheck="false" aria-label="当前正式版正文，可独立滚动"></textarea></label>
+                  <div class="chapter-manuscript-heading">
+                    <label id="chapter-manuscript-label" for="edit-chapter-content">当前正式版正文</label>
+                    <button type="button" class="text-button" id="open-chapter-references" aria-haspopup="dialog">设定速查</button>
+                    <button class="secondary-button" id="chapter-focus-toggle" type="button" aria-haspopup="dialog" aria-keyshortcuts="F8" aria-controls="chapter-focus-dialog" title="专注写作（F8）" disabled>专注写作</button>
+                  </div>
+                  <p class="selection-hint hidden" id="selection-hint">选中正文中的文字后可局部改写。</p>
+                  <textarea id="edit-chapter-content" rows="16" spellcheck="false" aria-label="当前正式版正文，可独立滚动"></textarea>
                 </div>
-                <div class="chapter-editor-actions"><div class="button-row"><button class="primary-button" id="save-chapter-content" type="button">保存正文为新版本并采用</button><button class="text-button" id="reset-chapter-edits" type="button">还原未保存修改</button></div><p class="form-status" id="chapter-editor-status" role="status"></p></div>
+                <div class="chapter-editor-actions"><div class="button-row"><button class="secondary-button hidden" id="rewrite-text-selection" type="button" aria-haspopup="dialog" disabled>改写选段</button><button class="primary-button" id="save-chapter-content" type="button">保存正文为新版本并采用</button><button class="text-button" id="reset-chapter-edits" type="button">还原未保存修改</button></div><p class="form-status" id="chapter-editor-status" role="status"></p></div>
               </section>
+              </dialog>
                   </div>
                   <aside class="chapter-actions" id="chapter-actions" tabindex="0" role="region" aria-label="章节指令与版本，可独立滚动">
+                    <details class="panel review-notes-panel hidden" id="chapter-review-panel" open>
+                      <summary>审校意见 <span id="chapter-issue-count"></span></summary>
+                      <div class="review-issue-list" id="chapter-issues"></div>
+                    </details>
             <section class="panel review-panel" id="chapter-feedback-panel" aria-labelledby="chapter-feedback-title">
               <div class="panel-heading"><div><h3 id="chapter-feedback-title">章节反馈与验收</h3></div><span class="soft-badge" id="batch-status">尚未开始批次</span></div>
               <p class="hint" id="chapter-feedback-hint">勾选已完成章节，再提供具体重写指令；未勾选时重写当前章。</p><p class="rewrite-selection-status" id="rewrite-selected-count"></p>
@@ -388,7 +403,7 @@
               <label class="rewrite-auto-option"><input id="rewrite-auto-apply" type="checkbox" /><span>重写完成后自动采用新版本，原版仍保留</span></label>
               <div class="button-row"><button class="secondary-button" id="send-chapter-feedback" type="button">按指令重写当前章</button><button class="primary-button" id="accept-chapter" type="button">确认本批次</button></div><p class="form-status" id="chapter-feedback-status" role="status"></p>
             </section>
-                <section class="chapter-versions" aria-label="章节正文版本"><div class="chapter-version-heading"><span class="kicker">CHAPTER VERSIONS</span><button class="text-button" id="reload-chapter-versions" type="button">刷新版本</button></div><div class="chapter-version-list" id="chapter-version-list"></div><p class="hint" id="chapter-version-status">新稿默认保留为候选版本。</p><button class="text-button" id="compare-chapter-version" type="button" disabled>与正式版对照</button><button class="secondary-button" id="apply-chapter-version" type="button" disabled>采用此版本，覆盖当前正文</button><div class="chapter-sync-required hidden" id="chapter-sync-required"><p>正文已有新修订。同步章节事实后，才能继续生成。</p><button class="secondary-button" id="sync-chapter-revisions" type="button">同步修订并更新章节事实</button></div></section>
+                <section class="chapter-versions" aria-label="章节正文版本"><div class="chapter-version-heading"><h3>正文版本</h3><button class="text-button" id="reload-chapter-versions" type="button">刷新版本</button></div><div class="chapter-version-list" id="chapter-version-list"></div><p class="hint" id="chapter-version-status">新重写的候选稿会显示在这里。</p><button class="text-button" id="compare-chapter-version" type="button" disabled>与正式版对照</button><button class="secondary-button" id="apply-chapter-version" type="button" disabled>采用此版本，覆盖当前正文</button><p class="hint hidden" id="stale-selection-notice">该选段的原稿已更新。仍可查看差异，重新选段后可生成适用的候选。</p><div class="chapter-sync-required hidden" id="chapter-sync-required"><p>正文已有新修订。同步章节事实后，才能继续生成。</p><button class="secondary-button" id="sync-chapter-revisions" type="button">同步修订并更新章节事实</button></div></section>
                   </aside>
                 </div>
               </div>
@@ -450,7 +465,7 @@
             <div class="audit-grid">
               <section class="panel span-two"><div class="panel-heading"><div><span class="kicker">CHAPTER RECORD</span><h3>章节接纳记录</h3></div></div><div id="audit-record" class="readable-view"></div></section>
               <section class="panel"><div class="panel-heading"><div><span class="kicker">REVIEW</span><h3>章节评审</h3></div></div><div id="audit-review" class="readable-view"></div></section>
-              <section class="panel"><div class="panel-heading"><div><span class="kicker">FACTS</span><h3>事实状态</h3></div></div><div id="audit-facts" class="readable-view"></div></section>
+              <section class="panel"><div class="panel-heading"><div><span class="kicker">FACTS</span><h3>事实状态</h3></div></div><div id="audit-world-selection" class="world-rule-preview hidden"></div><div id="audit-facts" class="readable-view"></div></section>
               <section class="panel span-two"><div class="panel-heading"><div><span class="kicker">DECISIONS</span><h3>最近决策摘要</h3></div></div><div id="audit-decisions" class="readable-view"></div></section>
               <section class="panel"><div class="panel-heading"><div><span class="kicker">CHECKPOINTS</span><h3>检查点</h3></div></div><div id="audit-checkpoints" class="readable-view"></div></section>
               <section class="panel"><div class="panel-heading"><div><span class="kicker">AGENT CONFIG</span><h3>项目 Agent 配置</h3></div></div><div id="audit-agents" class="readable-view"></div></section>
@@ -496,6 +511,28 @@
         </div>
         <p class="form-status" id="create-project-status"></p>
         <div class="dialog-actions"><button class="text-button" type="button" id="cancel-create-project">取消</button><button class="primary-button" id="confirm-create-project" type="submit">创建项目</button></div>
+      </form>
+    </dialog>
+
+    <dialog data-chapter-focus-child id="chapter-references-dialog" class="dialog chapter-references-dialog" aria-labelledby="chapter-references-title">
+      <div class="dialog-card">
+        <div class="dialog-heading"><h2 id="chapter-references-title" tabindex="-1">设定速查</h2><button class="icon-button" id="close-chapter-references" type="button" aria-label="关闭设定速查">×</button></div>
+        <label for="chapter-references-search">查人物与本章规则</label>
+        <input id="chapter-references-search" type="search" autocomplete="off" placeholder="输入姓名、别名或设定关键词" />
+        <p class="hint" id="chapter-references-count" role="status"></p>
+        <div id="chapter-references-results" tabindex="0" aria-label="设定查询结果"></div>
+        <button class="text-button hidden" type="button" id="chapter-references-more">显示更多</button>
+      </div>
+    </dialog>
+
+    <dialog id="selection-dialog" data-chapter-focus-child class="dialog selection-dialog" aria-labelledby="selection-dialog-title">
+      <form class="dialog-card" id="selection-form">
+        <div class="dialog-heading"><h2 id="selection-dialog-title">改写选段</h2><button class="icon-button" id="close-selection" type="button" aria-label="关闭选段改写">×</button></div>
+        <div class="selection-original"><div id="selection-caption"></div><blockquote id="selection-quote"></blockquote></div>
+        <label for="selection-instruction">修改要求</label>
+        <textarea id="selection-instruction" rows="3" placeholder="例如，让这句回答更迟疑，保留人物口吻。" required></textarea>
+        <p class="form-status" id="selection-status" role="status"></p>
+        <div class="dialog-actions"><button class="text-button" id="cancel-selection" type="button">取消</button><button class="primary-button" id="submit-selection" type="submit">生成选段候选</button></div>
       </form>
     </dialog>
 
@@ -675,20 +712,61 @@
 
     <dialog class="dialog appearance-dialog" id="appearance-dialog" aria-labelledby="appearance-title" aria-describedby="appearance-description">
       <div class="dialog-card">
-        <div class="dialog-heading"><div><p class="kicker">A SPACE FOR YOUR STORIES</p><h2 id="appearance-title">让灵感，有自己的风景</h2></div><button class="icon-button" id="close-appearance" type="button" aria-label="关闭界面外观">×</button></div>
-        <p class="muted" id="appearance-description">选择适合此刻的创作氛围。即时切换，自动记住你的偏好。</p>
+        <div class="dialog-heading"><div><h2 id="appearance-title">界面外观</h2><p class="muted" id="appearance-description">选择工作台的配色与字体。切换后自动保存。</p></div><button class="icon-button" id="close-appearance" type="button" aria-label="关闭界面外观">×</button></div>
         <fieldset class="appearance-options"><legend>界面皮肤</legend>
-          <label class="theme-card" data-theme-card="original"><input type="radio" name="appearance-theme" value="original" checked /><span class="theme-preview preview-original" aria-hidden="true"><span class="preview-window"><i></i><i></i><i></i></span><span class="preview-caption">ORIGINAL</span></span><span class="theme-card-heading"><strong>原始静态</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">熟悉的深色工作台，安静专注</span></label>
-          <label class="theme-card" data-theme-card="ink"><input type="radio" name="appearance-theme" value="ink" /><span class="theme-preview preview-ink" aria-hidden="true"><span class="preview-caption">山水有间</span></span><span class="theme-card-heading"><strong>水墨 · 远山</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">宣纸留白、青山淡墨与一抹朱砂</span></label>
-          <label class="theme-card" data-theme-card="fresh"><input type="radio" name="appearance-theme" value="fresh" /><span class="theme-preview preview-fresh" aria-hidden="true"><span class="preview-caption">BREATHE & CREATE</span></span><span class="theme-card-heading"><strong>清爽 · 晨间</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">薄荷晨光，把思绪交给微风</span></label>
-          <label class="theme-card" data-theme-card="romance"><input type="radio" name="appearance-theme" value="romance" /><span class="theme-preview preview-romance" aria-hidden="true"><span class="preview-caption">AFTER HOURS</span></span><span class="theme-card-heading"><strong>暧昧 · 微醺</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">玫瑰暮色与柔和光晕，欲言又止</span></label>
-          <label class="theme-card" data-theme-card="genshin"><input type="radio" name="appearance-theme" value="genshin" /><span class="theme-preview preview-genshin" aria-hidden="true"><span class="preview-caption">向着星辰与深渊</span></span><span class="theme-card-heading"><strong>原神风 · 星旅</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">星轨、远空与鎏金，写下新的冒险</span></label>
-          <label class="theme-card" data-theme-card="starry"><input type="radio" name="appearance-theme" value="starry" /><span class="theme-preview preview-starry" aria-hidden="true"><span class="theme-live-badge">动态</span><span class="preview-caption">INTO THE COSMOS</span></span><span class="theme-card-heading"><strong>星空 · 深空</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">星河缓缓漂移，偶有流星掠过夜空</span></label>
-          <label class="theme-card" data-theme-card="aurora"><input type="radio" name="appearance-theme" value="aurora" /><span class="theme-preview preview-aurora" aria-hidden="true"><span class="theme-live-badge">动态</span><span class="preview-caption">NORTHERN LIGHTS</span></span><span class="theme-card-heading"><strong>极光 · 夜幕</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">青绿与紫色光幕，在夜色里舒展</span></label>
-          <label class="theme-card" data-theme-card="silk"><input type="radio" name="appearance-theme" value="silk" /><span class="theme-preview preview-silk" aria-hidden="true"><span class="theme-live-badge">动态</span><span class="preview-caption">SOFTLY IN MOTION</span></span><span class="theme-card-heading"><strong>流光 · 丝绸</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">香槟金与烟紫色，在绸缎褶光间流动</span></label>
+          <label class="theme-card" data-theme-card="original">
+            <input type="radio" name="appearance-theme" value="original" checked />
+            <span class="theme-preview preview-original" data-preview-theme="original" aria-hidden="true"><span class="sample-workbench"><span class="sample-sidebar"></span><span class="sample-paper"><b>第一章</b><i></i><i></i><i></i></span></span></span>
+            <span class="theme-card-heading"><strong>原始静态</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">墨绿强调，深色界面</span>
+          </label>
+          <label class="theme-card" data-theme-card="folio">
+            <input type="radio" name="appearance-theme" value="folio" />
+            <span class="theme-preview preview-folio" data-preview-theme="folio" aria-hidden="true"><span class="sample-workbench"><span class="sample-sidebar"></span><span class="sample-paper"><b>第一章</b><i></i><i></i><i></i></span></span></span>
+            <span class="theme-card-heading"><strong>纸间 · 编务</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">暖白纸面，砖红批注</span>
+          </label>
+          <label class="theme-card" data-theme-card="nocturne">
+            <input type="radio" name="appearance-theme" value="nocturne" />
+            <span class="theme-preview preview-nocturne" data-preview-theme="nocturne" aria-hidden="true"><span class="sample-workbench"><span class="sample-sidebar"></span><span class="sample-paper"><b>第一章</b><i></i><i></i><i></i></span></span></span>
+            <span class="theme-card-heading"><strong>夜读 · 工作室</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">炭青面板，黄铜高光</span>
+          </label>
+          <label class="theme-card" data-theme-card="ink">
+            <input type="radio" name="appearance-theme" value="ink" />
+            <span class="theme-preview preview-ink" data-preview-theme="ink" aria-hidden="true"><span class="sample-workbench"><span class="sample-sidebar"></span><span class="sample-paper"><b>第一章</b><i></i><i></i><i></i></span></span></span>
+            <span class="theme-card-heading"><strong>水墨 · 远山</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">浅色宣纸，青绿山色</span>
+          </label>
+          <label class="theme-card" data-theme-card="fresh">
+            <input type="radio" name="appearance-theme" value="fresh" />
+            <span class="theme-preview preview-fresh" data-preview-theme="fresh" aria-hidden="true"><span class="sample-workbench"><span class="sample-sidebar"></span><span class="sample-paper"><b>第一章</b><i></i><i></i><i></i></span></span></span>
+            <span class="theme-card-heading"><strong>清爽 · 晨间</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">薄荷白，柔和圆角</span>
+          </label>
+          <label class="theme-card" data-theme-card="romance">
+            <input type="radio" name="appearance-theme" value="romance" />
+            <span class="theme-preview preview-romance" data-preview-theme="romance" aria-hidden="true"><span class="sample-workbench"><span class="sample-sidebar"></span><span class="sample-paper"><b>第一章</b><i></i><i></i><i></i></span></span></span>
+            <span class="theme-card-heading"><strong>暧昧 · 微醺</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">深梅紫，浅粉强调</span>
+          </label>
+          <label class="theme-card" data-theme-card="genshin">
+            <input type="radio" name="appearance-theme" value="genshin" />
+            <span class="theme-preview preview-genshin" data-preview-theme="genshin" aria-hidden="true"><span class="sample-workbench"><span class="sample-sidebar"></span><span class="sample-paper"><b>第一章</b><i></i><i></i><i></i></span></span></span>
+            <span class="theme-card-heading"><strong>原神风 · 星旅</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">浅灰蓝，金色描边</span>
+          </label>
+          <label class="theme-card" data-theme-card="starry">
+            <input type="radio" name="appearance-theme" value="starry" />
+            <span class="theme-preview preview-starry" data-preview-theme="starry" aria-hidden="true"><span class="sample-workbench"><span class="sample-sidebar"></span><span class="sample-paper"><b>第一章</b><i></i><i></i><i></i></span></span></span>
+            <span class="theme-card-heading"><strong>星空 · 深空</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">深蓝星群，可选动态</span>
+          </label>
+          <label class="theme-card" data-theme-card="aurora">
+            <input type="radio" name="appearance-theme" value="aurora" />
+            <span class="theme-preview preview-aurora" data-preview-theme="aurora" aria-hidden="true"><span class="sample-workbench"><span class="sample-sidebar"></span><span class="sample-paper"><b>第一章</b><i></i><i></i><i></i></span></span></span>
+            <span class="theme-card-heading"><strong>极光 · 夜幕</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">青绿光幕，可选动态</span>
+          </label>
+          <label class="theme-card" data-theme-card="silk">
+            <input type="radio" name="appearance-theme" value="silk" />
+            <span class="theme-preview preview-silk" data-preview-theme="silk" aria-hidden="true"><span class="sample-workbench"><span class="sample-sidebar"></span><span class="sample-paper"><b>第一章</b><i></i><i></i><i></i></span></span></span>
+            <span class="theme-card-heading"><strong>流光 · 丝绸</strong><span class="theme-check" aria-hidden="true">✓</span></span><span class="theme-description">烟紫褶光，可选动态</span>
+          </label>
         </fieldset>
         <div class="appearance-motion"><div><strong>动态效果</strong><p class="hint" id="appearance-motion-help">让风景轻缓流动，随时可以暂停。</p></div><label class="motion-switch"><input id="appearance-motion" type="checkbox" role="switch" aria-label="启用动态效果" aria-describedby="appearance-motion-help" /><span aria-hidden="true"></span></label></div>
-        <div class="appearance-footer"><span class="hint">本地皮肤 · 随时切换 · 正文清晰如初</span><button class="text-button" id="reset-appearance" type="button">恢复原始静态</button></div>
+        <div class="appearance-footer"><button class="text-button" id="reset-appearance" type="button">恢复原始静态</button></div>
         <p class="form-status appearance-status" id="appearance-status" role="status" aria-live="polite"></p>
       </div>
     </dialog>
@@ -716,6 +794,7 @@
     <script src="/versions.js" defer></script>
     <script src="/jobs.js" defer></script>
     <script src="/chapter-comparison.js" defer></script>
+    <script src="/chapter-references.js" defer></script>
     <script src="/chapter-workbench.js" defer></script>
     <script src="/modules/media/media.js" defer></script>
     <script src="/novel-reader.js" defer></script>

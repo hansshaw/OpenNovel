@@ -48,24 +48,59 @@
     return { before, after, changes, grouped };
   }
 
+  function compareSelection(chapter, original, version, baseHash) {
+    const selection = version.selection;
+    if (!baseHash || selection?.baseHash !== baseHash || selection.chapter !== chapter) return null;
+    const { start, end } = selection;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start) return null;
+
+    // The browser counts CRLF as one unit and an astral character as two.
+    // Find both boundaries in the untouched source before testing its prefix and suffix.
+    let from = -1;
+    for (let raw = 0, offset = 0; offset <= end; ) {
+      if (offset === start) from = raw;
+      if (offset === end && from >= 0) {
+        const candidate = version.content;
+        const suffixLength = original.length - raw;
+        if (candidate.length < from + suffixLength || !candidate.startsWith(original.slice(0, from)) ||
+            !candidate.endsWith(original.slice(raw))) return null;
+        return { before: original.slice(from, raw), after: candidate.slice(from, candidate.length - suffixLength) };
+      }
+      if (raw >= original.length) break;
+      const units = original.codePointAt(raw) > 0xffff ? 2 : 1;
+      raw += original.startsWith("\r\n", raw) ? 2 : units;
+      offset += units;
+    }
+    return null;
+  }
+
   window.NovelChapterComparison = {
     create() {
       const $ = id => document.getElementById(id);
       const dialog = $("chapter-compare-dialog");
       let preview = null, position = 0;
       function render() {
-        const { before, after, changes, grouped, number } = preview;
+        const { before, after, changes, grouped, number, selection, note } = preview;
         const part = changes[position];
         $("previous-chapter-change").disabled = position === 0;
         $("next-chapter-change").disabled = position + 1 >= changes.length;
-        $("chapter-compare-panels").classList.toggle("hidden", !part);
+        $("chapter-compare-panels").classList.toggle("hidden", !part && !selection);
+        $("chapter-compare-panels").classList.toggle("selection-comparison", Boolean(selection));
         $("chapter-compare-panels").scrollTop = 0;
+        if (selection) {
+          $("chapter-compare-position").textContent = selection.before === selection.after ? "局部改写 · 选中文字相同" : "局部改写 · 选区外正文逐字一致";
+          $("chapter-compare-before-label").textContent = "当前正式版 · 原选区";
+          $("chapter-compare-after-label").textContent = `版本 ${number} · ${selection.after ? "替换文字" : "已删除选中文字"}`;
+          $("chapter-compare-before").textContent = selection.before;
+          $("chapter-compare-after").textContent = selection.after;
+          return;
+        }
         if (!part) {
-          $("chapter-compare-position").textContent = "两版正文的非空段落一致。";
+          $("chapter-compare-position").textContent = note + "两版正文的非空段落一致。";
           return;
         }
         const kind = part.from === part.to ? "新增" : part.otherFrom === part.otherTo ? "删除" : "修改";
-        $("chapter-compare-position").textContent = grouped ? "改动范围较长，已合并展示首尾之间的段落。" : `第 ${position + 1} / ${changes.length} 处 · ${kind}`;
+        $("chapter-compare-position").textContent = note + (grouped ? "改动范围较长，已合并展示首尾之间的段落。" : `第 ${position + 1} / ${changes.length} 处 · ${kind}`);
         function show(id, title, lines, from, to) {
           const range = to === from ? "" : to === from + 1 ? ` · 第 ${to} 段` : ` · 第 ${from + 1}–${to} 段`;
           $(id + "-label").textContent = title + range;
@@ -83,8 +118,11 @@
         $("chapter-compare-before").textContent = $("chapter-compare-after").textContent = "";
       });
       return {
-        open(chapter, original, version) {
-          preview = { ...compareParagraphs(original.content, version.content), number: version.number };
+        open(chapter, original, version, baseHash) {
+          const scoped = version.kind === "selection";
+          const selection = scoped ? compareSelection(chapter, original.content, version, baseHash) : null;
+          const note = scoped && !selection ? "局部改写的底稿或选区无法与当前正文核对，已按段落对照。 " : "";
+          preview = selection ? { changes: [], selection, number: version.number } : { ...compareParagraphs(original.content, version.content), number: version.number, note };
           position = 0;
           $("chapter-compare-title").textContent = `第 ${chapter} 章 · 正式版与版本 ${version.number} 对照`;
           render();

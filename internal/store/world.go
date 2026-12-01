@@ -320,6 +320,9 @@ func (s *WorldStore) SaveStateChanges(changes []domain.StateChange) error {
 
 // SaveWorldRules 全量写入 world_rules.json + world_rules.md（原子写入）。
 func (s *WorldStore) SaveWorldRules(rules []domain.WorldRule) error {
+	if err := domain.ValidateWorldRules(rules); err != nil {
+		return err
+	}
 	return s.io.WithWriteLock(func() error {
 		if err := s.io.WriteJSONUnlocked("world_rules.json", rules); err != nil {
 			return err
@@ -582,6 +585,18 @@ func renderWorldRules(rules []domain.WorldRule) string {
 			fmt.Fprintf(&b, "- **规则**：%s\n", r.Rule)
 			if r.Boundary != "" {
 				fmt.Fprintf(&b, "  - 边界：%s\n", r.Boundary)
+			}
+			if r.StartChapter > 0 {
+				fmt.Fprintf(&b, "  - 生效首章：%d\n", r.StartChapter)
+			}
+			if r.EndChapter > 0 {
+				fmt.Fprintf(&b, "  - 生效末章：%d\n", r.EndChapter)
+			}
+			if len(r.Keywords) > 0 {
+				fmt.Fprintf(&b, "  - 关键词：%s\n", strings.Join(r.Keywords, "、"))
+			}
+			if r.AlwaysInclude {
+				b.WriteString("  - 生效期间常驻\n")
 			}
 		}
 		b.WriteString("\n")

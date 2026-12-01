@@ -47,6 +47,10 @@ func (t *SaveReviewTool) Schema() map[string]any {
 		schema.Property("severity", schema.Enum("严重程度", "critical", "error", "warning")).Required(),
 		schema.Property("description", schema.String("问题描述")).Required(),
 		schema.Property("evidence", schema.String("证据：原文片段、具体情节或状态数据")).Required(),
+		schema.Property("source", llmcontract.Nullable(schema.Object(
+			schema.Property("chapter", schema.Int("引文实际所在的单一章号，属于本问题的 chapters")).Required(),
+			schema.Property("quote", schema.String("从正式正文逐字复制的连续原句，保留标点并包含足够上下文以唯一定位")).Required(),
+		))).Required(),
 		schema.Property("suggestion", llmcontract.Nullable(schema.String("修改建议；无需建议时为 null"))).Required(),
 		schema.Property("chapters", schema.Array("该问题证据实际所在的章节；弧评审必须落在任务给定区间", schema.Int("章节号"))).Required(),
 		schema.Property("requires_change", schema.Bool("该问题是否应立即触发所列章节返工，由 Editor 结合整体阅读体验判断")).Required(),
@@ -126,10 +130,10 @@ func (t *SaveReviewTool) Execute(_ context.Context, args json.RawMessage) (json.
 		}
 	}
 	if existing != nil {
-		if !reflect.DeepEqual(*existing, r) {
+		if !reflect.DeepEqual(reviewInput(*existing), reviewInput(r)) {
 			return nil, fmt.Errorf("第 %d 章聚合评审已存在且内容不同，拒绝覆盖: %w", r.Chapter, errs.ErrToolConflict)
 		}
-		return t.finishReview(r, progress, scope, artifact)
+		return t.finishReview(*existing, progress, scope, artifact)
 	}
 	switch r.Scope {
 	case "arc":
@@ -141,6 +145,15 @@ func (t *SaveReviewTool) Execute(_ context.Context, args json.RawMessage) (json.
 			return nil, err
 		}
 	}
+
+	// Explicitly distinguish a current issue based on facts from an old review
+	// whose single evidence field may contain a direct quotation.
+	for i := range r.Issues {
+		if r.Issues[i].Source == nil {
+			r.Issues[i].Source = &domain.ReviewSource{Status: "context"}
+		}
+	}
+	t.store.ResolveReviewSources(&r)
 
 	// 先原子应用控制状态，再保存审阅工件。若第二步失败，返工意图仍然存在；
 	// Writer 排空队列后，路由会因审阅工件缺失而重新派发 Editor，不会跳过审阅。
@@ -238,6 +251,14 @@ func (t *SaveReviewTool) normalizeReviewEntry(r *domain.ReviewEntry) (*store.Arc
 			return nil, fmt.Errorf("issue chapters are required when scope=%s", r.Scope)
 		}
 		issue.Chapters = uniqueSortedChapters(issue.Chapters)
+		if source := issue.Source; source != nil {
+			if source.Chapter <= 0 || !slices.Contains(issue.Chapters, source.Chapter) || strings.TrimSpace(source.Quote) == "" {
+				return nil, fmt.Errorf("issue source requires an exact quote and a chapter listed in chapters")
+			}
+			// Discard any model-supplied verification fields even with a client
+			// that does not enforce the advertised strict schema.
+			issue.Source = &domain.ReviewSource{Chapter: source.Chapter, Quote: domain.ChapterTextareaText(source.Quote)}
+		}
 		for _, chapter := range issue.Chapters {
 			switch r.Scope {
 			case "chapter":
@@ -274,6 +295,21 @@ func (t *SaveReviewTool) normalizeReviewEntry(r *domain.ReviewEntry) (*store.Arc
 	}
 	r.AffectedChapters = derived
 	return boundary, nil
+}
+
+// An aggregate retry compares the editor's inputs, preserving the original
+// verification even if the user has changed the manuscript since that review.
+func reviewInput(review domain.ReviewEntry) domain.ReviewEntry {
+	review.Issues = slices.Clone(review.Issues)
+	for i := range review.Issues {
+		source := review.Issues[i].Source
+		if source == nil || source.Status == "context" {
+			review.Issues[i].Source = nil
+		} else {
+			review.Issues[i].Source = &domain.ReviewSource{Chapter: source.Chapter, Quote: source.Quote}
+		}
+	}
+	return review
 }
 
 func uniqueSortedChapters(chapters []int) []int {

@@ -216,7 +216,7 @@ async function runReaderChecks({ window, options, phase, api, step, waitForUI })
       await chapter(2); await change("nr-mode", "text"); assert.match(await run('document.querySelector(".nr-prose").textContent'), /Second chapter/);
       const source = await api(`/api/reader/book?${new URLSearchParams({ directory: pdfDirectory })}`); assert.equal(source.source.pages, 2); assert.equal(source.source.hasText, true);
     });
-    await step("reader-independent-scroll-search-bookmarks-and-eight-skin-layouts", async () => {
+    await step("reader-independent-scroll-search-bookmarks-and-skin-layouts", async () => {
       await run(`Array.from(document.querySelectorAll('#nr-shelf [data-directory]')).find(node => node.dataset.directory === ${JSON.stringify(directory)}).click()`);
       await waitForUI('document.getElementById("nr-book-title").textContent === "阅读器TXT验收" && !document.getElementById("nr-edit").disabled', "Text book did not reopen");
       const scroll = await run(`(() => { const page=document.getElementById('nr-page'), sidebar=document.getElementById('nr-sidebar'), outer=document.scrollingElement.scrollTop; page.scrollTop=300; return {moved:page.scrollTop>0, sidebar:sidebar.scrollTop, unchanged:document.scrollingElement.scrollTop===outer}; })()`);
@@ -228,7 +228,7 @@ async function runReaderChecks({ window, options, phase, api, step, waitForUI })
       await waitForUI(`fetch('/api/reader/book?directory='+encodeURIComponent(${JSON.stringify(directory)})).then(r=>r.json()).then(book=>book.progress.theme==='sepia' && book.progress.fontSize===24 && book.progress.bookmarks.length===1)`, "Reader preferences were not saved");
       fs.writeFileSync(fixture, JSON.stringify({ directory, pdf: pdfDirectory }));
       await showReaderTools("creation");
-      for (const skin of ["original", "ink", "fresh", "romance", "genshin", "starry", "aurora", "silk"]) {
+      for (const skin of ["original", "folio", "nocturne", "ink", "fresh", "romance", "genshin", "starry", "aurora", "silk"]) {
         window.setBounds({ width: 1080, height: 760 }); window.webContents.setZoomFactor(1.25);
         await run(`document.querySelector('input[name="appearance-theme"][value="${skin}"]').click(); document.getElementById('nr-audio').scrollIntoView({block:'center'})`);
         await waitForUI(`document.documentElement.dataset.theme === '${skin}'`, `Reader skin ${skin} did not apply`);
@@ -356,7 +356,7 @@ async function runReaderChecks({ window, options, phase, api, step, waitForUI })
       await run('document.getElementById("nr-toggle-sidebar").click()'); await settle();
       const collapsed = await run('({state:document.getElementById("novel-reader-root").dataset.sidebarCollapsed,width:document.getElementById("nr-page").clientWidth,display:getComputedStyle(document.getElementById("nr-sidebar")).display})');
       assert.equal(collapsed.state, "true"); assert.equal(collapsed.display, "none"); assert.ok(collapsed.width > before + 50, JSON.stringify({ before, collapsed }));
-      for (const skin of ["original", "ink", "fresh", "romance", "genshin", "starry", "aurora", "silk"]) {
+      for (const skin of ["original", "folio", "nocturne", "ink", "fresh", "romance", "genshin", "starry", "aurora", "silk"]) {
         window.setBounds({ width: 1080, height: 760 }); window.webContents.setZoomFactor(1.5);
         await run(`document.querySelector('input[name="appearance-theme"][value="${skin}"]').click()`); await settle();
         const layout = await run(`(() => {const root=document.getElementById('novel-reader-root'),page=document.getElementById('nr-page');return {width:page.clientWidth,height:page.clientHeight,overflow:root.scrollWidth>root.clientWidth+1,controls:['nr-focus','nr-toggle-sidebar','nr-page-prev','nr-page-next'].map(id=>{const control=document.getElementById(id),r=control.getBoundingClientRect();return {id,visible:r.width>0 && r.height>0 && control.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};}),legible:getComputedStyle(page).color!==getComputedStyle(page).backgroundColor};})()`);
@@ -388,7 +388,7 @@ async function runReaderChecks({ window, options, phase, api, step, waitForUI })
       assert.ok(Math.abs(exited.offset-position)<.01, `Escape moved the reading position: ${JSON.stringify({before,expanded,exited})}`);
       await chapter(2);
       await enterFullscreen();
-      for (const skin of ["original", "ink", "fresh", "romance", "genshin", "starry", "aurora", "silk"]) {
+      for (const skin of ["original", "folio", "nocturne", "ink", "fresh", "romance", "genshin", "starry", "aurora", "silk"]) {
         window.webContents.setZoomFactor(1.5);
         await run(`document.querySelector('input[name="appearance-theme"][value="${skin}"]').click()`);
         await waitForUI(`document.documentElement.dataset.theme === '${skin}'`, `Fullscreen skin ${skin} did not apply`);

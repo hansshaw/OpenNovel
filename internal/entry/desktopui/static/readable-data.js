@@ -7,6 +7,7 @@
     title: "标题", name: "名称", summary: "摘要", synopsis: "作品简介", description: "说明", ready: "就绪状态",
     verdict: "评审结论", status: "状态", issues: "发现的问题", evidence: "依据", suggestion: "修改建议",
     artifact: "相关资料", severity: "严重程度", type: "类型", category: "类别", rule: "规则", boundary: "不可违反的边界",
+    keywords: "触发关键词与别名", start_chapter: "生效首章", end_chapter: "生效末章", always_include: "始终带入有效章节",
     role: "角色定位", aliases: "别名与称号", arc: "成长轨迹 / 故事弧", traits: "性格特质", tier: "重要程度",
     ending_direction: "结局方向", open_threads: "待收束的长线", estimated_scale: "预计规模", last_updated: "更新时的已完成章节",
     foundation_audit: "基础设定审查", compass: "故事指南针", world_rules: "世界规则", characters: "人物档案",

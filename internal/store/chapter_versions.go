@@ -67,6 +67,9 @@ func (s *ChapterVersionStore) loadUnlocked(chapter int) (chapterVersionsFile, er
 		if !chapterVersionID.MatchString(version.ID) || seen[version.ID] || version.Chapter != chapter || version.Number != i+1 || version.ContentHash != domain.ChapterContentSHA256(version.Content) {
 			return file, fmt.Errorf("章节版本记录损坏")
 		}
+		if version.Kind == "selection" && (version.Selection == nil || version.Selection.Validate(chapter) != nil) {
+			return file, fmt.Errorf("章节选区版本记录损坏")
+		}
 		seen[version.ID] = true
 	}
 	return file, nil
@@ -85,7 +88,7 @@ func (s *ChapterVersionStore) EnsureCurrent(chapter int, title, content string) 
 		}
 		hash := domain.ChapterContentSHA256(content)
 		for i := len(file.Versions) - 1; i >= 0; i-- {
-			if file.Versions[i].ContentHash == hash {
+			if file.Versions[i].ContentHash == hash && (file.Versions[i].Selection == nil || file.Versions[i].Content == content) {
 				result = file.Versions[i]
 				return nil
 			}
@@ -117,6 +120,19 @@ func makeChapterVersion(chapter, number int, title, content, instruction, kind s
 }
 
 func (s *ChapterVersionStore) Append(chapter int, title, content, instruction, kind string) (domain.ChapterVersion, error) {
+	if kind == "selection" {
+		return domain.ChapterVersion{}, fmt.Errorf("选区版本须提交选区与原稿指纹")
+	}
+	return s.appendVersion(chapter, title, content, instruction, kind, nil)
+}
+
+// AppendSelection publishes a candidate against the exact original under the
+// same lock as Apply and SaveManual. The model only supplies the replacement.
+func (s *ChapterVersionStore) AppendSelection(selection domain.ChapterSelection, title, replacement, instruction string) (domain.ChapterVersion, error) {
+	return s.appendVersion(selection.Chapter, title, replacement, instruction, "selection", &selection)
+}
+
+func (s *ChapterVersionStore) appendVersion(chapter int, title, content, instruction, kind string, selection *domain.ChapterSelection) (domain.ChapterVersion, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var result domain.ChapterVersion
@@ -125,10 +141,29 @@ func (s *ChapterVersionStore) Append(chapter int, title, content, instruction, k
 		if err != nil {
 			return err
 		}
+		if selection != nil {
+			if err := s.requireNoPendingTransaction(); err != nil {
+				return err
+			}
+			original, err := s.io.ReadFileUnlocked(fmt.Sprintf("chapters/%02d.md", chapter))
+			if err != nil {
+				return err
+			}
+			source := string(original)
+			start, end, err := selection.ByteRange(source)
+			if err != nil {
+				return err
+			}
+			if source[start:end] == content {
+				return fmt.Errorf("模型返回的选区内容与原文相同")
+			}
+			content = source[:start] + content + source[end:]
+		}
 		result, err = makeChapterVersion(chapter, len(file.Versions)+1, title, content, instruction, kind)
 		if err != nil {
 			return err
 		}
+		result.Selection = selection
 		file.Versions = append(file.Versions, result)
 		return s.io.WriteJSONUnlocked(chapterVersionsPath(chapter), file)
 	})
@@ -147,12 +182,11 @@ func (s *ChapterVersionStore) List(chapter int, currentContent string) ([]domain
 		hash := domain.ChapterContentSHA256(currentContent)
 		active := -1
 		for i, version := range file.Versions {
-			if version.ContentHash == hash {
+			if version.ContentHash == hash && (version.Selection == nil || version.Content == currentContent) {
 				active = i
-			}
-			if version.ID == file.ActiveID && version.ContentHash == hash {
-				active = i
-				break
+				if version.ID == file.ActiveID {
+					break
+				}
 			}
 		}
 		result = file.Versions
@@ -212,6 +246,20 @@ func (s *ChapterVersionStore) Apply(chapter int, id, expectedSHA string) (domain
 	return s.saveContent(chapter, id, "", "", expectedSHA)
 }
 
+func (s *ChapterVersionStore) requireNoPendingTransaction() error {
+	if pending, err := NewSignalStore(newIO(s.io.dir)).LoadPendingCommit(); err != nil {
+		return err
+	} else if pending != nil {
+		return fmt.Errorf("章节提交尚未完成，请先恢复任务")
+	}
+	if pending, err := NewRevisionStore(newIO(s.io.dir)).LoadPending(); err != nil {
+		return err
+	} else if pending != nil {
+		return fmt.Errorf("修订同步尚未完成，请先同步修订")
+	}
+	return nil
+}
+
 func (s *ChapterVersionStore) saveContent(chapter int, id, title, content, expectedSHA string) (domain.ChapterVersion, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -220,15 +268,8 @@ func (s *ChapterVersionStore) saveContent(chapter int, id, title, content, expec
 		if expectedSHA == "" {
 			return fmt.Errorf("缺少正文版本，请刷新后再保存")
 		}
-		if pending, err := NewSignalStore(newIO(s.io.dir)).LoadPendingCommit(); err != nil {
+		if err := s.requireNoPendingTransaction(); err != nil {
 			return err
-		} else if pending != nil {
-			return fmt.Errorf("章节提交尚未完成，请先恢复任务")
-		}
-		if pending, err := NewRevisionStore(newIO(s.io.dir)).LoadPending(); err != nil {
-			return err
-		} else if pending != nil {
-			return fmt.Errorf("修订同步尚未完成，请先同步修订")
 		}
 		progress, err := NewProgressStore(newIO(s.io.dir)).Load()
 		if err != nil {
@@ -296,6 +337,9 @@ func (s *ChapterVersionStore) saveContent(chapter int, id, title, content, expec
 			}
 			if result.ID == "" {
 				return ErrChapterVersionNotFound
+			}
+			if err := result.CheckSelectionBase(string(current)); err != nil {
+				return err
 			}
 		} else {
 			result, err = makeChapterVersion(chapter, len(file.Versions)+1, title, content, "用户手动编辑并保存", "manual")

@@ -115,3 +115,31 @@ func TestChapterVersionsBusyReadIsReadOnlyAndMutationsRejectStaleProjects(t *tes
 		}
 	}
 }
+
+func TestSelectionRewriteAPIRejectsMismatchedOrMissingRange(t *testing.T) {
+	s := newTestServer(t, false)
+	st := seedChapterEditor(t, s)
+	content, err := st.Drafts.LoadChapterText(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := request(s, "GET", "/api/chapters/1/edit?directory="+url.QueryEscape(s.dir), "")
+	var view chapterEditView
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.SelectionBaseHash != domain.ChapterSourceSHA256(content) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	for _, tc := range []struct {
+		chapters  []int
+		selection map[string]any
+	}{
+		{[]int{1, 2}, map[string]any{"chapter": 1, "baseHash": view.SelectionBaseHash, "start": 0, "end": 1}},
+		{[]int{1}, map[string]any{"chapter": 2, "baseHash": view.SelectionBaseHash, "start": 0, "end": 1}},
+		{[]int{1}, map[string]any{"chapter": 1, "baseHash": view.SelectionBaseHash, "end": 1}},
+		{[]int{1}, map[string]any{"chapter": 1, "baseHash": view.SelectionBaseHash, "start": 1, "end": 1}},
+	} {
+		w := request(s, "POST", "/api/chapter-rewrites", mustJSON(t, map[string]any{"directory": s.dir, "chapters": tc.chapters, "instruction": "换一个字", "selection": tc.selection}))
+		if w.Code != 400 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+}

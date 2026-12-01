@@ -133,12 +133,22 @@ type PendingRevision struct {
 }
 
 func NormalizeChapterContent(content string) string {
-	content = strings.TrimPrefix(content, "\ufeff")
+	return ChapterTextareaText(strings.TrimPrefix(content, "\ufeff"))
+}
+
+// ChapterTextareaText follows HTML textarea.value newline normalization. A BOM
+// is part of the editor's text and occupies one UTF-16 code unit.
+func ChapterTextareaText(content string) string {
 	content = strings.ReplaceAll(content, "\r\n", "\n")
 	return strings.ReplaceAll(content, "\r", "\n")
 }
 
 func ChapterContentSHA256(content string) string {
-	sum := sha256.Sum256([]byte(NormalizeChapterContent(content)))
+	return ChapterSourceSHA256(NormalizeChapterContent(content))
+}
+
+// ChapterSourceSHA256 identifies the exact original bytes used by a selection.
+func ChapterSourceSHA256(content string) string {
+	sum := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(sum[:])
 }

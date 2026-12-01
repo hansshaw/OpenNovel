@@ -76,7 +76,7 @@ func (s *Server) chapterGenerations(w http.ResponseWriter, r *http.Request) {
 	directory := r.URL.Query().Get("directory")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.chapterMediaDirectoryLocked(w, directory, chapter, false) {
+	if !s.chapterDirectoryLocked(w, directory, chapter, false) {
 		return
 	}
 	jobs, err := chaptermedia.ListGenerations(directory, chapter)
@@ -136,7 +136,7 @@ func (s *Server) startChapterGeneration(w http.ResponseWriter, r *http.Request, 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.chapterMediaDirectoryLocked(w, req.Directory, chapter, true) {
+	if !s.chapterDirectoryLocked(w, req.Directory, chapter, true) {
 		return
 	}
 	activeCount := 0
@@ -308,7 +308,7 @@ func (s *Server) deleteChapterGeneration(w http.ResponseWriter, r *http.Request)
 	id := r.PathValue("generation")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.chapterMediaDirectoryLocked(w, directory, chapter, true) {
+	if !s.chapterDirectoryLocked(w, directory, chapter, true) {
 		return
 	}
 	if active := s.mediaGenerations[id]; active != nil && active.directory == directory && active.Chapter == chapter && active.cancel != nil {
@@ -333,7 +333,7 @@ func (s *Server) chapterGenerationContent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.mu.Lock()
-	if !s.chapterMediaDirectoryLocked(w, r.URL.Query().Get("directory"), chapter, false) {
+	if !s.chapterDirectoryLocked(w, r.URL.Query().Get("directory"), chapter, false) {
 		s.mu.Unlock()
 		return
 	}

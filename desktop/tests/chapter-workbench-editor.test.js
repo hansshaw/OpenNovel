@@ -10,15 +10,18 @@ class Element {
   constructor(tag = "div", className = "", textContent = "") {
     Object.assign(this, { tag, className, textContent, children: [], value: "", checked: false, disabled: false, listeners: new Map(), attributes: {} });
     this.classList = {
+      contains: (name) => this.className.split(" ").includes(name),
       add: (name) => { this.className += ` ${name}`; },
       remove: (name) => { this.className = this.className.split(" ").filter((item) => item !== name).join(" "); },
       toggle: (name, enabled) => enabled ? this.classList.add(name) : this.classList.remove(name),
     };
   }
   append(...nodes) { this.children.push(...nodes); }
+  setSelectionRange(start, end, direction) { Object.assign(this, { selectionStart: start, selectionEnd: end, selectionDirection: direction }); }
   replaceChildren(...nodes) { this.children = nodes; }
   addEventListener(name, callback) { this.listeners.set(name, callback); }
   setAttribute(name, value) { this.attributes[name] = value; }
+  removeAttribute(name) { delete this.attributes[name]; }
   focus(options) { this.focusOptions = options; this.focused = true; }
   scrollIntoView(options) { this.scrollOptions = options; }
   showModal() { this.open = true; }
@@ -37,6 +40,10 @@ function harness({ androidStorage = null } = {}) {
   const $ = (id) => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
   const lifecycle = new Map();
   const browser = { window: {}, document: { getElementById: $, addEventListener: (name, callback) => lifecycle.set(name, callback) }, URLSearchParams, Date, structuredClone, setTimeout, clearTimeout };
+  browser.document.querySelector = selector => selector.includes("dialog[open]") && [...nodes].find(([id, node]) =>
+    id.endsWith("-dialog") && node.open && !(selector.includes(":not") && id === "chapter-focus-dialog"))?.[1];
+  browser.document.querySelectorAll = () => [...nodes].filter(([id, node]) =>
+    ["selection-dialog", "chapter-references-dialog"].includes(id) && node.open).map(([, node]) => node);
   if (androidStorage) Object.assign(browser.window, {
     ainovelAndroid: {}, confirm: () => true, addEventListener: (name, callback) => lifecycle.set(name, callback),
     localStorage: { getItem: (key) => androidStorage.get(key) ?? null, setItem: (key, value) => androidStorage.set(key, value), removeItem: (key) => androidStorage.delete(key) },
@@ -61,6 +68,7 @@ function harness({ androidStorage = null } = {}) {
   panel.bindEvents();
   const flush = () => new Promise((resolve) => setImmediate(resolve));
   return { $, panel, calls, notices, flush,
+    keydown: event => lifecycle.get("keydown")(event),
     flushBackups: () => lifecycle.get("pagehide")?.(),
     respond: (callback) => { respond = callback; },
     context: (value) => { context = { ...context, ...value }; },
@@ -72,6 +80,102 @@ function harness({ androidStorage = null } = {}) {
     click: async (id) => $(id).listeners.get("click")(),
   };
 }
+
+test("a selected passage creates one reviewable candidate independently of the batch controls", async () => {
+  const h = harness();
+  const original = "原稿😀正文";
+  h.respond(async (url, options) => options?.method ? {} : url.includes("/versions") ? versions() : edit(1, { content: original, selectionBaseHash: "exact-1" }));
+  h.panel.sync(); await h.flush();
+  await h.choose(completed(2), true);
+  h.$("rewrite-auto-apply").checked = true;
+  const field = h.$("edit-chapter-content");
+  field.selectionStart = 2; field.selectionEnd = 4;
+  await h.click("rewrite-text-selection");
+  assert.equal(h.$("selection-quote").textContent, "😀");
+  h.$("selection-instruction").value = "换成一句对白";
+  await h.$("selection-form").listeners.get("submit")({ preventDefault() {} });
+  const request = h.calls.find(({ url }) => url === "/api/chapter-rewrites");
+  assert.deepEqual(JSON.parse(JSON.stringify(request.options.body)), {
+    directory: "/books/one", chapters: [1], instruction: "换成一句对白", autoApply: false,
+    selection: { chapter: 1, baseHash: "exact-1", start: 2, end: 4 },
+  });
+  assert.equal(field.value, original);
+});
+
+test("focus writing retains the live draft, selection direction and scroll across nested dialogs and F8", async () => {
+  const h = harness();
+  h.panel.sync(); await h.flush();
+  await h.input("edit-chapter-content", "仍在编辑的😀正文");
+  const field = h.$("edit-chapter-content"), focus = h.$("chapter-focus-dialog");
+  field.setSelectionRange(1, 6, "backward");
+  field.scrollTop = 246;
+  h.$("chapter-editor-fields").scrollTop = 73;
+  h.$("chapter-workspace").scrollTop = 134;
+  const event = () => ({ key: "F8", preventDefault() { this.defaultPrevented = true; } });
+  h.keydown(event());
+  assert.equal(focus.open, true);
+  assert.equal(focus.attributes.role, "dialog");
+  assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop], [1, 6, "backward", 246]);
+  const nested = h.$("chapter-references-dialog");
+  nested.showModal();
+  const blocked = event(); h.keydown(blocked);
+  assert.equal(blocked.defaultPrevented, undefined);
+  assert.equal(focus.open, true);
+  nested.close();
+  await h.input("edit-chapter-content", field.value + "。");
+  field.setSelectionRange(3, 5, "forward");
+  field.scrollTop = 194;
+  h.keydown(event());
+  assert.equal(focus.open, false);
+  assert.equal(focus.attributes.role, "presentation");
+  assert.equal(field.value, "仍在编辑的😀正文。");
+  assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop], [3, 5, "forward", 194]);
+  assert.equal(h.$("chapter-workspace").scrollTop, 134);
+  assert.equal(h.$("chapter-editor-fields").scrollTop, 73);
+  assert.equal(h.calls.some(call => call.options?.method), false);
+});
+
+test("native cancel and project navigation leave focus mode without accepting or losing phone drafts", async () => {
+  const h = harness({ androidStorage: new Map() });
+  h.panel.sync(); await h.flush();
+  await h.input("edit-chapter-content", "手机草稿");
+  const focus = h.$("chapter-focus-dialog");
+  await h.click("chapter-focus-toggle");
+  const cancel = { preventDefault() { this.defaultPrevented = true; } };
+  focus.listeners.get("cancel")(cancel);
+  assert.ok(cancel.defaultPrevented && !focus.open);
+  assert.equal(h.$("edit-chapter-content").value, "手机草稿");
+  await h.click("chapter-focus-toggle");
+  h.$("chapter-references-dialog").showModal();
+  h.context({ chapter: 2 }); h.panel.sync();
+  assert.ok(!focus.open && !h.$("chapter-references-dialog").open);
+  h.context({ chapter: 1 }); h.panel.sync();
+  assert.equal(h.$("edit-chapter-content").value, "手机草稿");
+  h.$("view-chapters").classList.add("hidden");
+  h.keydown({ key: "F8", preventDefault() { assert.fail("F8 intercepted outside chapters"); } });
+  assert.equal(focus.open, false);
+  h.flushBackups();
+});
+
+test("pending selection dialogs close on chapter changes and unsaved edits cannot start a scoped rewrite", async () => {
+  const h = harness();
+  h.respond(async url => {
+    const ch = Number(url.match(/chapters\/(\d+)/)?.[1]);
+    return url.includes("/versions") ? versions(ch) : edit(ch, { selectionBaseHash: "exact-" + ch });
+  });
+  h.panel.sync(); await h.flush();
+  const field = h.$("edit-chapter-content");
+  field.selectionStart = 0; field.selectionEnd = 1;
+  await h.click("rewrite-text-selection");
+  assert.equal(h.$("selection-dialog").open, true);
+  h.context({ chapter: 2 }); h.panel.sync(); await h.flush();
+  assert.equal(h.$("selection-dialog").open, false);
+  await h.input("edit-chapter-content", "尚未保存的新正文");
+  field.selectionStart = 0; field.selectionEnd = 2;
+  await h.click("rewrite-text-selection");
+  assert.equal(h.$("rewrite-text-selection").disabled, true);
+  assert.equal(h.calls.some(({ url }) => url === "/api/chapter-rewrites"), false);
+});
 
 test("Android restores unsaved chapter text and plan after process restart without saving official content", async () => {
   const androidStorage = new Map();
@@ -554,4 +658,39 @@ test("comparison supports a cleared manuscript, formatting-only spacing and larg
   h.context({ chapter: 2 });
   h.panel.sync();
   assert.equal(h.$("chapter-compare-dialog").open, false);
+});
+
+test("selection comparison shows the precise replacement on its original raw manuscript", async () => {
+  const h = harness(), history = versions();
+  const prefix = "\ufeff首😀\r\n他说：", selected = "原🙂\r旧语", suffix = "。\n尾句";
+  const original = prefix + selected + suffix, replacement = "新句\n  ";
+  const baseHash = "1".repeat(64);
+  const range = { chapter: 1, baseHash, start: prefix.replace("\r\n", "\n").length };
+  range.end = range.start + selected.length;
+  history.versions[0].content = original;
+  Object.assign(history.versions[1], { kind: "selection", selection: range, content: prefix + replacement + suffix });
+  h.respond(async url => url.includes("/versions") ? history : edit(1, { content: original, selectionBaseHash: baseHash }));
+  h.panel.sync(); await h.flush();
+  h.panel.selectVersion("candidate");
+  await h.click("compare-chapter-version");
+  assert.match(h.$("chapter-compare-position").textContent, /局部改写.*选区外正文逐字一致/);
+  assert.equal(h.$("chapter-compare-before").textContent, selected);
+  assert.equal(h.$("chapter-compare-after").textContent, replacement);
+  assert.equal(h.$("previous-chapter-change").disabled, true);
+  assert.equal(h.$("next-chapter-change").disabled, true);
+
+  for (const mutate of [
+    candidate => { candidate.selection = { ...range, baseHash: "2".repeat(64) }; },
+    candidate => { candidate.content = candidate.content.replace("\r\n", "\n"); },
+    candidate => { candidate.selection = { ...range, start: range.start + 2 }; }, // splits 🙂.
+  ]) {
+    await h.click("close-chapter-compare");
+    const candidate = history.versions[1];
+    Object.assign(candidate, { selection: range, content: prefix + replacement + suffix });
+    mutate(candidate);
+    await h.panel.loadVersions({ force: true });
+    await h.click("compare-chapter-version");
+    assert.match(h.$("chapter-compare-position").textContent, /按段落对照/);
+    assert.equal(h.$("chapter-compare-panels").className.includes("selection-comparison"), false);
+  }
 });

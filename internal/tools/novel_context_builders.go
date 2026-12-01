@@ -253,11 +253,6 @@ func (t *ContextTool) buildBaseContext(result map[string]any, reads *contextRead
 	} else {
 		reads.require("premise", err)
 	}
-	if rules, err := t.store.World.LoadWorldRules(); err == nil && len(rules) > 0 {
-		result["world_rules"] = rules
-	} else {
-		reads.require("world_rules", err)
-	}
 }
 
 func (t *ContextTool) prepareChapterContext(chapter int, envelope *chapterContextEnvelope, reads *contextReads) contextBuildState {

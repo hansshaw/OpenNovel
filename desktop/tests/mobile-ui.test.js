@@ -96,6 +96,17 @@ test("chapter shortcuts select one phone region and reject unrelated region name
   assert.equal(h.$("chapter-workspace").dataset.mobileRegion, "editor");
 });
 
+test("Android back returns from an open chapter to its directory before leaving the workbench", () => {
+  const h = harness({ android: true });
+  h.api.onViewChange("chapters");
+  h.api.showChapterRegion("editor");
+  assert.equal(h.api.handleBack(), true);
+  assert.equal(h.$("chapter-workspace").dataset.mobileRegion, "directory");
+  assert.equal(h.root.dataset.mobileView, "chapters");
+  assert.equal(h.api.handleBack(), true);
+  assert.equal(h.root.dataset.mobileView, "projects");
+});
+
 test("keyboard hides bottom controls only on phones and resizing back restores desktop navigation", () => {
   const h = harness();
   h.focusInput();

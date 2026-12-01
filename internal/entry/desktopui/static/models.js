@@ -360,7 +360,7 @@
       }
       $("#config-form").addEventListener("submit", saveConfig);
       }
-      return { bindEvents, modelSelection, renderRuntimeModels };
+      return { bindEvents, modelSelection, renderRuntimeModels, openSettings };
     },
   };
 })();

@@ -57,15 +57,16 @@ class Device:
         for attempt in range(3):
             # Android can report an empty hierarchy while a permission dialog opens.
             # Clear the previous dump so a retry cannot tap controls from an old screen.
-            self.shell("rm", "-f", path)
-            status = self.shell("uiautomator", "dump", path, timeout=20)
+            status = ""
             try:
+                self.shell("rm", "-f", path)
+                status = self.shell("uiautomator", "dump", path, timeout=20)
                 data = self.adb("exec-out", "cat", path)
                 return ET.fromstring(data), data
-            except (ET.ParseError, subprocess.CalledProcessError) as err:
+            except (ET.ParseError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
                 if attempt == 2:
-                    raise RuntimeError(f"Android returned no readable UI hierarchy: {status}") from err
-                time.sleep(0.3)
+                    raise RuntimeError(f"Android returned no readable UI hierarchy: {status or err}") from err
+                time.sleep(0.8)
 
     def capture(self, name):
         self.stage = name
@@ -267,6 +268,8 @@ def main():
         device.capture("02-saved-chapter")
         device.record("Created a chapter and saved its text through the phone UI")
 
+        device.shell("input", "keyevent", "4")
+        device.find(resource="manual-add-chapter")
         device.shell("input", "keyevent", "4")
         device.filter_project(project)
         for format_ in ("TXT", "EPUB"):

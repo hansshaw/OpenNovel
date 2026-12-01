@@ -137,6 +137,32 @@ async function runChapterScrollChecks({ window, options, api, step, waitForUI })
       const draft = `${longBody}\n\n本地未保存草稿标记`;
       await run(`(() => { const field = document.getElementById('edit-chapter-content'); field.value = ${JSON.stringify(draft)}; field.dispatchEvent(new Event('input')); field.scrollTop = field.scrollHeight; })()`);
       assert.equal(await reachable("save-chapter-content"), true, "Save action must remain visible independently of long editor text");
+      const focusRoundTrip = await run(`(() => {
+        const field = document.getElementById('edit-chapter-content'), toggle = document.getElementById('chapter-focus-toggle');
+        const dialog = document.getElementById('chapter-focus-dialog'), references = document.getElementById('chapter-references-dialog');
+        const pressF8 = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F8', bubbles: true, cancelable: true }));
+        field.setSelectionRange(4, 12, 'backward'); field.scrollTop = 80;
+        const before = [field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop];
+        pressF8();
+        const focused = dialog.matches(':modal') && document.activeElement === field && dialog.contains(field);
+        document.getElementById('open-chapter-references').click();
+        pressF8();
+        const nested = dialog.matches(':modal') && references.matches(':modal');
+        document.getElementById('close-chapter-references').click();
+        const focusStillOpen = dialog.matches(':modal');
+        toggle.click();
+        const after = [field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop];
+        return { focused, nested, focusStillOpen, closed: !dialog.open, positionRetained: JSON.stringify(before) === JSON.stringify(after),
+          sameField: document.getElementById('edit-chapter-content') === field };
+      })()`);
+      assert.deepEqual(focusRoundTrip, { focused: true, nested: true, focusStillOpen: true, closed: true, positionRetained: true, sameField: true });
+      assert.equal(await run(`(() => {
+        document.getElementById('chapter-focus-toggle').click();
+        document.querySelector('[data-view=planning]').click();
+        const allowed = document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F8', bubbles: true, cancelable: true }));
+        return allowed && !document.getElementById('chapter-focus-dialog').open;
+      })()`), true, "A view change should leave writing focus and release F8");
+      await run("document.querySelector('[data-view=chapters]').click()");
       await run("document.getElementById('chapter-read-tab').click(); document.getElementById('chapter-edit-tab').click()");
       assert.equal(await run('document.getElementById("edit-chapter-content").value'), draft, "Read/edit switching lost draft text");
       await run("document.querySelectorAll('#chapter-list .chapter-item')[1].click()");
@@ -242,7 +268,7 @@ async function runChapterScrollChecks({ window, options, api, step, waitForUI })
     try {
       await run(`document.querySelector('input[name="appearance-theme"][value="${appearance.theme === "original" ? "ink" : "original"}"]').click()`);
       await run(`document.querySelector('input[name="appearance-theme"][value="${appearance.theme}"]').click()`);
-      if (appearance.theme !== "original") await waitForUI("!document.getElementById('appearance-motion').disabled", "Motion toggle did not become available for preference restoration");
+      if (!["original", "folio", "nocturne"].includes(appearance.theme)) await waitForUI("!document.getElementById('appearance-motion').disabled", "Motion toggle did not become available for preference restoration");
       await run(`if (document.getElementById('appearance-motion').checked !== ${appearance.motion}) document.getElementById('appearance-motion').click()`);
       await waitForUI("document.getElementById('appearance-status').textContent === '外观已保存'", "Appearance restoration was not saved");
       assert.deepEqual(await run("window.ainovelDesktop.getAppearance()"), appearance);

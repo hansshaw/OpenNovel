@@ -30,13 +30,13 @@ test("appearance survives a database reopen and leaves unrelated settings intact
     database.setSetting("workspaceDir", "/books/original");
     const h = harness(database);
     assert.deepEqual(h.call("get-appearance"), { theme: "original", motion: false });
-    for (const theme of ["ink", "fresh", "romance", "genshin", "starry", "aurora", "silk", "original"]) {
+    for (const theme of ["folio", "nocturne", "ink", "fresh", "romance", "genshin", "starry", "aurora", "silk", "original"]) {
       assert.deepEqual(h.call("set-appearance", { theme, motion: true, workspaceDir: "/untrusted" }), { theme, motion: true });
     }
-    h.call("set-appearance", { theme: "ink", motion: false });
+    h.call("set-appearance", { theme: "folio", motion: false });
     database.close();
     database = openDatabase(file);
-    assert.deepEqual(readAppearance(database), { theme: "ink", motion: false });
+    assert.deepEqual(readAppearance(database), { theme: "folio", motion: false });
     assert.equal(database.getSetting("workspaceDir"), "/books/original");
   } finally { database.close(); }
 });

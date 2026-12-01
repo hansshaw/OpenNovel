@@ -584,6 +584,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/chapters/{chapter}/media/{media}", s.editChapterMedia)
 	mux.HandleFunc("GET /api/chapters/{chapter}/media/{media}/content", s.chapterMediaContent)
 	mux.HandleFunc("GET /api/chapters/{chapter}/media/export", s.chapterMediaExport)
+	mux.HandleFunc("GET /api/chapters/{chapter}/references", s.chapterReferences)
 	mux.HandleFunc("GET /api/chapters/{chapter}/edit", s.chapterEditor)
 	mux.HandleFunc("POST /api/chapters/{chapter}/edit", s.chapterEditor)
 	mux.HandleFunc("POST /api/chapter-rewrites", s.chapterRewrites)
@@ -1161,6 +1162,7 @@ func (s *Server) chapter(w http.ResponseWriter, r *http.Request) {
 	}
 	sum, _ := st.Summaries.LoadSummary(n)
 	review, _ := st.World.LoadReview(n)
+	st.ResolveReviewSources(review)
 	reply(w, 200, map[string]any{"number": n, "content": text, "summary": sum, "review": review})
 }
 
