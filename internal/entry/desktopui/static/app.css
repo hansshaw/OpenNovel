@@ -2591,6 +2591,7 @@ p.empty-state {
 .chapter-compare-panels section + section { border-top-color: var(--accent); }
 .chapter-compare-panels h3 { margin: 0 0 10px; color: var(--ink-soft); font-size: 14px; }
 .chapter-compare-panels section div { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--reader-font-size); line-height: 1.8; }
+.chapter-compare-panels.selection-comparison section div { white-space: break-spaces; }
 @media (max-width: 640px) {
   .chapter-compare-panels { grid-template-columns: minmax(0, 1fr); }
 }
@@ -2824,6 +2825,40 @@ p.empty-state {
 #chapter-workspace .chapter-editor-actions { flex: none; padding-top: 12px; border-top: 1px solid var(--line); }
 #chapter-workspace .chapter-editor-actions .button-row { flex-wrap: wrap; gap: 8px; }
 #chapter-workspace .chapter-editor-actions .form-status { max-height: 84px; overflow: auto; margin: 8px 0 0; font-size: 12px; }
+.chapter-manuscript-heading, .issue-source, .review-issue-heading {
+  display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap;
+}
+.chapter-manuscript-heading { justify-content: space-between; margin: 16px 0 8px; }
+.chapter-manuscript-heading label { margin: 0; font-weight: 600; color: var(--ink); }
+.chapter-manuscript-heading button { padding: 6px 12px; }
+.selection-hint, .issue-source, .review-issue-heading { color: var(--muted); font-size: 12px; }
+.selection-hint { margin: 0 0 8px; }
+.chapter-version-heading h3, .world-rule-preview h4 { margin: 0; color: var(--ink); }
+.review-notes-panel { margin: 0 0 14px; padding: 16px 18px; }
+.review-notes-panel > summary, .audit-disclosure > summary { cursor: pointer; color: var(--ink-soft); font-weight: 600; }
+.review-notes-panel > summary span { margin-inline-start: 4px; color: var(--accent); }
+.review-issue-list { display: grid; gap: 10px; margin-top: 12px; }
+.review-issue { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--canvas-soft); overflow-wrap: anywhere; }
+.review-issue-heading { margin-bottom: 6px; }
+.issue-severity { color: var(--ink-soft); font-weight: 600; }
+.issue-description { display: block; color: var(--ink); line-height: 1.55; }
+.issue-quote, .selection-original blockquote {
+  margin: 10px 0; border-inline-start: 3px solid var(--accent);
+  padding: 4px 0 4px 12px; color: var(--ink-soft); white-space: pre-wrap; overflow-wrap: anywhere;
+  font-family: Georgia, "Songti SC", serif; line-height: 1.75;
+}
+.issue-evidence, .issue-suggestion { margin: 8px 0; font-size: 13px; line-height: 1.65; white-space: pre-wrap; }
+.issue-source { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--line); justify-content: space-between; }
+.issue-source .text-button { font-size: 13px; padding: 4px 0; }
+.selection-dialog { background: var(--panel); }
+.selection-original, .world-rule-preview { margin-block: 16px; padding: 14px; background: var(--canvas-soft); border: 1px solid var(--line); border-radius: 8px; }
+#selection-caption { font-size: 12px; color: var(--muted); }
+.selection-original blockquote { margin-bottom: 0; max-height: min(28dvh, 210px); overflow: auto; }
+.selection-dialog label { display: block; margin-bottom: 6px; }
+.selection-dialog textarea { width: 100%; resize: vertical; }
+.audit-disclosure { margin-top: 10px; }
+.audit-disclosure > summary { padding-block: 5px; }
+.world-rule-preview > .hint { margin: 6px 0; }
 #chapter-workspace, #chapter-workspace :is(.chapter-list, .chapter-reader-scroll, .chapter-actions, .chapter-directory-tools, .chapter-version-list, .chapter-editor-fields, textarea, .form-status) {
   scrollbar-width: auto; scrollbar-color: var(--muted) var(--canvas-soft); scrollbar-gutter: stable;
 }
@@ -2854,3 +2889,57 @@ p.empty-state {
 
 /* Offline license text remains readable within the dialog. */
 .legal-text { max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; background: var(--panel); padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
+
+/* Display the same subtree inline or as a modal without detaching the textarea. */
+#chapter-focus-dialog:not([open]) { display: contents; }
+#chapter-focus-dialog[open] {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: clamp(12px, 3.5vh, 40px) clamp(14px, 5vw, 72px);
+  border: 0;
+  color: var(--ink);
+  background: var(--canvas);
+  overflow: hidden;
+}
+#chapter-focus-dialog::backdrop { background: var(--canvas); }
+#chapter-focus-dialog[open] #chapter-editor {
+  width: min(100%, 80ch); height: 100%; margin: 0 auto; padding: 0;
+  border: 0; border-radius: 0; box-shadow: none; background: transparent;
+}
+#chapter-focus-dialog[open] :is(#chapter-editor-title, #chapter-plan-editor, #selection-hint, #reset-chapter-edits),
+#chapter-focus-dialog[open] #chapter-editor-fields > .hint { display: none; }
+#chapter-focus-dialog[open] #chapter-editor-fields {
+  display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: hidden; padding: 0;
+}
+#chapter-focus-dialog[open] .chapter-manuscript-heading { flex: none; margin: 0; }
+#chapter-focus-dialog[open] #chapter-manuscript-label { flex: 1; min-width: 7ch; overflow-wrap: anywhere; }
+#chapter-focus-dialog[open] #edit-chapter-content {
+  flex: 1 1 0; height: auto; min-height: 0; max-height: none;
+  padding: clamp(14px, 2.8vw, 34px); resize: none; font-size: var(--reader-font-size);
+  line-height: 1.95; background: var(--panel); color: var(--ink);
+}
+#chapter-focus-dialog[open] .chapter-editor-actions { padding-top: 10px; border: 0; }
+.mobile-layout #chapter-focus-dialog[open] {
+  height: min(100dvh, var(--mobile-viewport-height, 100dvh));
+  padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+           max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+.mobile-layout #chapter-focus-dialog[open] #chapter-editor { padding: 0; }
+.mobile-layout #chapter-workspace #chapter-focus-dialog[open] .chapter-editor-actions .button-row > * { flex: 0 1 auto; }
+.mobile-layout #chapter-workspace #chapter-focus-dialog[open] .chapter-editor-actions .form-status { max-height: 2.8em; }
+
+.chapter-references-dialog { width: min(36rem, calc(100% - 1rem)); }
+.chapter-references-dialog > .dialog-card { display: flex; flex-direction: column; gap: .5rem; }
+#chapter-references-count { margin: 0; }
+#chapter-references-results { min-height: 0; max-height: min(52dvh, 34rem); overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+#chapter-references-results h3 { margin: 1rem 0 .4rem; font-size: .9rem; color: var(--muted); }
+#chapter-references-results h3:first-child { margin-top: .25rem; }
+.reference-card { padding: .75rem 0; border-top: 1px solid var(--line); }
+.reference-card p { margin: .3rem 0 0; white-space: pre-line; }
+#chapter-references-more { align-self: flex-start; }

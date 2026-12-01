@@ -1404,6 +1404,15 @@ func TestAuditExcludesProseAndRedactsAPIKeys(t *testing.T) {
 	const prose = "这段正文不应出现在审计响应中"
 	const secret = "test-secret-do-not-return"
 	st := store.NewStore(s.dir)
+	if err := st.World.SaveWorldRules([]domain.WorldRule{
+		{Rule: "渡船须点灯", Keywords: []string{"雾港"}},
+		{Rule: "大桥毁于洪水", StartChapter: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Drafts.SaveChapterPlan(domain.ChapterPlan{Chapter: 1, Goal: "潜入雾港"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.Drafts.SaveFinalChapter(1, prose); err != nil {
 		t.Fatal(err)
 	}
@@ -1418,6 +1427,17 @@ func TestAuditExcludesProseAndRedactsAPIKeys(t *testing.T) {
 		t.Fatalf("audit: %d %s", w.Code, w.Body.String())
 	}
 	body := w.Body.String()
+	var audit struct {
+		Selection struct {
+			Included []struct{ Rule, Reason string }
+			Omitted  []struct{ Rule, Reason string }
+		} `json:"worldRuleSelection"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &audit); err != nil || len(audit.Selection.Included) != 1 ||
+		audit.Selection.Included[0].Reason != "命中关键词：雾港" || len(audit.Selection.Omitted) != 1 ||
+		audit.Selection.Omitted[0].Reason != "本章尚未生效" {
+		t.Fatalf("unexpected world-rule preview: %+v, %v", audit.Selection, err)
+	}
 	if strings.Contains(body, prose) || strings.Contains(body, secret) {
 		t.Fatalf("audit leaked prose or credential: %s", body)
 	}

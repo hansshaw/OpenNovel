@@ -34,6 +34,7 @@ type chapterEditView struct {
 	Setups              []string       `json:"setups,omitempty"`
 	Payoffs             []string       `json:"payoffs,omitempty"`
 	Content             string         `json:"content"`
+	SelectionBaseHash   string         `json:"selectionBaseHash,omitempty"`
 	HasContent          bool           `json:"hasContent"`
 	HasPlan             bool           `json:"hasPlan"`
 	Manual              bool           `json:"manual"`
@@ -74,6 +75,7 @@ func readChapterEdit(st *store.Store, chapter int) (chapterEditView, error) {
 			return view, err
 		}
 		view.HasContent = strings.TrimSpace(view.Content) != ""
+		view.SelectionBaseHash = domain.ChapterSourceSHA256(view.Content)
 		if title, err := st.Summaries.LoadSummaryTitle(chapter); err != nil {
 			return view, err
 		} else if !view.Manual && title != "" {

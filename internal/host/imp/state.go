@@ -149,7 +149,11 @@ func LoadState(w *Workspace) (Facts, error) {
 	if err != nil {
 		return f, fmt.Errorf("读取全书综合工件: %w", err)
 	}
-	if synArt.InputDigest != synthesisInputDigest(facts) {
+	// v4 only adds optional world-rule activation metadata. A v3 synthesis with
+	// identical source facts is still publishable, including after a partial
+	// publish where regenerating the book would conflict with existing files.
+	if synArt.InputDigest != synthesisInputDigest(facts) &&
+		!(synthesisSchemaVersion == 4 && synArt.InputDigest == synthesisDigestForSchema(facts, 3)) {
 		return f, nil
 	}
 	f.Synthesized = true

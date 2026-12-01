@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -70,10 +71,22 @@ async function runDesktopChecks(context) {
     const visible = window.isVisible(), throttled = window.webContents.getBackgroundThrottling();
     try {
       fs.mkdirSync(folder, { recursive: true });
-      window.showInactive(); window.webContents.setBackgroundThrottling(false);
-      await window.webContents.capturePage({}, { stayAwake: true });
-      await new Promise(resolve => setTimeout(resolve, 100));
-      fs.writeFileSync(path.join(folder, name), (await window.webContents.capturePage({}, { stayAwake: true })).toPNG());
+      window.webContents.setBackgroundThrottling(false);
+      window.show(); window.moveTop();
+      // A re-exposed window can have a live renderer before its first surface
+      // is available to Viz. Wait for painted frames and retry that transient error.
+      for (let attempt = 0; ; attempt++) {
+        await window.webContents.executeJavaScript("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+        try {
+          const shot = await window.webContents.capturePage({}, { stayAwake: true });
+          assert.ok(!shot.isEmpty(), `Empty review screenshot: ${name}`);
+          fs.writeFileSync(path.join(folder, name), shot.toPNG());
+          break;
+        } catch (error) {
+          if (error.message !== "UnknownVizError" || attempt >= 3) throw error;
+          await new Promise(resolve => setTimeout(resolve, 150 * (attempt + 1)));
+        }
+      }
     } finally {
       if (!visible) window.hide();
       window.webContents.setBackgroundThrottling(throttled);
@@ -153,6 +166,10 @@ async function runDesktopChecks(context) {
     await new Promise(resolve => { window.webContents.once("did-finish-load", resolve); window.webContents.reload(); });
     await waitForUI(`document.getElementById("current-project-path").title === ${JSON.stringify(primaryDirectory)} && !document.querySelector("[data-view=chapters]").disabled`, "Created project did not unlock its workbench");
     await run('document.querySelector("[data-view=overview]").click()');
+    await waitForUI('!document.getElementById("go-configure-writer").classList.contains("hidden")', "First AI project is missing the model setup action");
+    await run('document.getElementById("go-configure-writer").click()');
+    assert.equal(await run('document.getElementById("settings-dialog").open && !document.getElementById("settings-text-panel").classList.contains("hidden")'), true);
+    await run('document.getElementById("close-settings").click()');
   });
 
   await step("standalone-browser-access-is-disabled", async () => {
@@ -191,7 +208,7 @@ async function runDesktopChecks(context) {
     assert.equal(await run('document.getElementById("appearance-dialog").open'), true);
     const screenshots = process.env.AINOVEL_APPEARANCE_SCREENSHOTS;
     if (screenshots) fs.mkdirSync(screenshots, { recursive: true });
-    for (const theme of ["original", "ink", "fresh", "romance", "starry", "aurora", "silk", "genshin"]) {
+    for (const theme of ["original", "folio", "nocturne", "ink", "fresh", "romance", "starry", "aurora", "silk", "genshin"]) {
       await run(`document.querySelector('input[name="appearance-theme"][value="${theme}"]').click()`);
       await waitForUI(`document.documentElement.dataset.theme === "${theme}"`, `Theme ${theme} did not apply`);
       await run('new Promise(resolve => requestAnimationFrame(() => resolve(true)))');
@@ -212,6 +229,9 @@ async function runDesktopChecks(context) {
         }
         return { failures, scheme: css.colorScheme, draft: document.getElementById("prompt").value,
           checked: document.querySelector('input[name="appearance-theme"]:checked').value,
+          previewInk: getComputedStyle(document.querySelector('.theme-card:has(input:checked) .sample-paper b')).getPropertyValue("--ink").trim(),
+          ink: css.getPropertyValue("--ink").trim(), canvas: css.getPropertyValue("--canvas").trim(),
+          chrome: document.querySelector('meta[name="theme-color"]').content, motionDisabled: document.getElementById("appearance-motion").disabled,
           dialogBackground: getComputedStyle(document.getElementById("appearance-dialog")).backgroundColor,
           panelBackground: getComputedStyle(document.querySelector(".prompt-panel")).backgroundColor,
           inputBackground: getComputedStyle(document.getElementById("prompt")).backgroundColor,
@@ -219,8 +239,11 @@ async function runDesktopChecks(context) {
       })()`);
       assert.equal(result.loaded, true);
       assert.equal(result.checked, theme);
+      assert.equal(result.chrome, result.canvas, `${theme}: browser chrome follows the workspace canvas`);
+      assert.equal(result.previewInk, result.ink, `${theme}: preview must use its own actual palette`);
+      if (["original", "folio", "nocturne"].includes(theme)) assert.equal(result.motionDisabled, true);
       assert.equal(result.draft, "换肤不得丢失的创作草稿");
-      assert.equal(result.scheme, ["ink", "fresh", "genshin"].includes(theme) ? "light" : "dark");
+      assert.equal(result.scheme, ["folio", "ink", "fresh", "genshin"].includes(theme) ? "light" : "dark");
       if (theme !== "original") {
         assert.deepEqual(result.failures, [], `${theme}: text contrast below 4.5:1`);
         assert.equal(result.dialogBackground, result.panelBackground, `${theme}: dialog must use an opaque readable surface`);
@@ -229,6 +252,9 @@ async function runDesktopChecks(context) {
           assert.equal(artwork.ok, true);
           assert.match(artwork.type, /image\/svg\+xml/);
         }
+      }
+      if (screenshots && phase === "initial" && theme === "folio") {
+        fs.writeFileSync(path.join(screenshots, "appearance-picker.png"), (await window.webContents.capturePage({}, { stayHidden: true, stayAwake: true })).toPNG());
       }
       await run('document.getElementById("close-appearance").click()');
       if (screenshots && phase === "initial") {
@@ -391,7 +417,7 @@ async function runDesktopChecks(context) {
         window.setSize(1080, 720);
         window.webContents.setZoomFactor(scale);
         await settle();
-        for (const theme of ["original", "ink", "fresh", "romance", "genshin", "starry", "aurora", "silk"]) {
+        for (const theme of ["original", "folio", "nocturne", "ink", "fresh", "romance", "genshin", "starry", "aurora", "silk"]) {
           await run(`document.querySelector('input[name="appearance-theme"][value="${theme}"]').click()`);
           if (theme !== "original") await run("if (!document.getElementById('appearance-motion').disabled && !document.getElementById('appearance-motion').checked) document.getElementById('appearance-motion').click()");
           if (theme !== "original") assert.equal(await run("getComputedStyle(document.querySelector('.current-project')).backgroundColor === getComputedStyle(document.querySelector('.prompt-panel')).backgroundColor"), true, `${theme}: control backgrounds must switch with their text colors`);
@@ -441,7 +467,7 @@ async function runDesktopChecks(context) {
       try {
         if (requestTracking) await run("window.__ainovelLayoutRequests.restore(); delete window.__ainovelLayoutRequests");
         await run(`for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close(); document.querySelector('input[name="appearance-theme"][value="${saved.theme}"]').click()`);
-        if (saved.theme !== "original") await waitForUI("!document.getElementById('appearance-motion').disabled", "Saved motion preference cannot be restored through the UI");
+        if (!["original", "folio", "nocturne"].includes(saved.theme)) await waitForUI("!document.getElementById('appearance-motion').disabled", "Saved motion preference cannot be restored through the UI");
         await run(`if (document.getElementById('appearance-motion').checked !== ${saved.motion}) document.getElementById('appearance-motion').click(); document.querySelector('[data-view="overview"]').click(); window.scrollTo(0, 0)`);
         await waitForUI('document.getElementById("appearance-status").textContent === "外观已保存"', "Layout checks did not restore the saved theme");
         assert.deepEqual(await run("window.ainovelDesktop.getAppearance()"), saved, "Layout checks changed the durable appearance preference");
@@ -673,16 +699,20 @@ async function runDesktopChecks(context) {
       const created = await api("/api/manual/projects", { name: "设定与审核阅读验收" }, "POST", 201);
       assert.ok(created.directory.startsWith(options.root + path.sep));
       const hostile = '<img src=x onerror="window.__reviewInjected=true">';
+      const quote = "日落时分，林舟推开灯塔的门，找到一封未寄出的信。";
+      const manuscript = "海涛拍在石阶上。\n".repeat(120) + quote + "\n港口的灯火亮了。".repeat(120);
       const fixtures = {
         "premise.md": "## 灯塔来信\n在海边重建彼此的信任。",
         "meta/compass.json": { ending_direction: "灯塔重新亮起", open_threads: ["找回未寄出的信"], estimated_scale: "一卷" },
         "meta/foundation_audit.json": { fingerprint: "readable-test", ready: false, summary: "## 审查结论\n需统一灯塔开放时间。", issues: [{ artifact: "world_rules", description: "开放时间不一致", evidence: "人物档案与世界规则中的时间不同", suggestion: "将开放时间统一为日落之后" }] },
-        "characters.json": [{ name: "林舟", role: "主角", description: "守护旧灯塔的年轻人", arc: "从逃避到直面过去", traits: ["谨慎", "重诺"], tier: "core" }],
-        "world_rules.json": [{ category: "society", rule: `灯塔只在日落后开放。${hostile}`, boundary: "禁止擅自改变开放时间" }],
+        "characters.json": [{ name: "林舟", aliases: ["阿舟"], role: "主角", description: "守护旧灯塔的年轻人", arc: "从逃避到直面过去", traits: ["谨慎", "重诺"], tier: "core" }],
+        "world_rules.json": [{ category: "society", rule: `灯塔只在日落后开放。${hostile}`, boundary: "禁止擅自改变开放时间" }, { category: "other", rule: "第二章才公开的灯塔密约", start_chapter: 2 }],
         "layered_outline.json": [{ index: 1, title: "灯塔之卷", theme: "重建信任", final: true, arcs: [{ index: 1, title: "旧信重现", goal: "找到信的主人", chapters: [{ chapter: 1, title: "海风与旧信", core_event: "林舟找到旧信", hook: "信件没有署名", scenes: ["日落前抵达灯塔"], setups: ["未署名的信", "熄灭的灯"] }, { chapter: 2, title: "守灯人的笔迹", core_event: "比对笔迹，认出寄信人", payoffs: ["未署名的信"] }] }] }],
-        "chapters/01.md": "日落时分，林舟推开灯塔的门，找到一封未寄出的信。",
+        "chapters/01.md": manuscript,
+        "meta/chapter_records/000001.json": { version: 1, chapter: 1, revision: 1, origin: "user", content: manuscript,
+          content_sha256: createHash("sha256").update(manuscript).digest("hex"), accepted_at: "2026-01-01T00:00:00Z" },
         "meta/progress.json": { phase: "writing", total_chapters: 1, completed_chapters: [1], current_chapter: 1 },
-        "reviews/01.json": { chapter: 1, scope: "chapter", verdict: "polish", summary: "## 章节评审\n人物动机明确，需要统一时间。", issues: [{ type: "连续性", severity: "warning", description: "日落前进入灯塔", evidence: "林舟提前抵达", suggestion: "调整到日落后", chapters: [1], requires_change: true }], dimensions: [{ dimension: "连续性", score: 80, comment: "需完善时间衔接" }] },
+        "reviews/01.json": { chapter: 1, scope: "chapter", verdict: "polish", summary: "## 章节评审\n人物动机明确，需要统一时间。", issues: [{ type: "连续性", severity: "warning", description: "日落前进入灯塔", evidence: quote, suggestion: "调整到日落后", chapters: [1], requires_change: true }], dimensions: [{ dimension: "连续性", score: 80, comment: "需完善时间衔接" }] },
       };
       const contents = Object.fromEntries(Object.entries(fixtures).map(([name, value]) => [name, typeof value === "string" ? value : JSON.stringify(value)]));
       for (const [name, content] of Object.entries(contents)) {
@@ -712,7 +742,35 @@ async function runDesktopChecks(context) {
         await run('document.querySelector("[data-view=audit]").click()');
         await waitForUI('document.getElementById("audit-review").textContent.includes("人物动机明确")', "Chapter audit did not render readable review");
         assert.equal(await run('document.querySelectorAll("#view-audit pre.json-pre").length'), 0);
-        assert.ok(await run('document.querySelectorAll("#audit-review .readable-record").length >= 2'));
+        assert.equal(await run('document.querySelector("#audit-review .issue-description").textContent'), "日落前进入灯塔");
+        assert.match(await run('document.querySelector("#audit-review .audit-disclosure").textContent'), /分项评估.*需完善时间衔接/s);
+        assert.match(await run('document.getElementById("audit-world-selection").textContent'), /会带入 · 1 条/);
+        await run('document.querySelector("#audit-review .issue-source button").click()');
+        await waitForUI(`(() => {
+          const f = document.getElementById("edit-chapter-content");
+          return document.activeElement === f && f.value.slice(f.selectionStart, f.selectionEnd) === ${JSON.stringify(quote)}
+            && f.scrollTop > 0 && f.scrollTop + f.clientHeight < f.scrollHeight;
+        })()`, "Review source did not reveal and select the quotation inside the long manuscript");
+        await run(`(() => {
+          const f = document.getElementById("edit-chapter-content"), start = f.value.indexOf("林舟");
+          f.setSelectionRange(start, start + 2);
+          document.getElementById("open-chapter-references").click();
+        })()`);
+        await waitForUI('document.querySelector("#chapter-references-dialog[open]") && document.getElementById("chapter-references-results").textContent.includes("守护旧灯塔")', "Selected character lookup did not load");
+        assert.equal(await run('document.getElementById("chapter-references-search").value'), "林舟");
+        const lookup = word => run(`(() => {
+          const q = document.getElementById("chapter-references-search");
+          q.value = ${JSON.stringify(word)}; q.dispatchEvent(new Event("input"));
+          return document.getElementById("chapter-references-results").textContent;
+        })()`);
+        assert.match(await lookup("阿舟"), /守护旧灯塔/);
+        assert.match(await lookup("开放时间"), /日落后开放/);
+        assert.doesNotMatch(await lookup(""), /第二章才公开的灯塔密约/);
+        assert.equal(await run('Boolean(document.querySelector("#chapter-references-results img"))'), false);
+        await run('document.getElementById("close-chapter-references").click()');
+        assert.equal(await run('(() => { const f = document.getElementById("edit-chapter-content"); return f.value.slice(f.selectionStart, f.selectionEnd); })()'), "林舟");
+        await run('document.getElementById("open-chapter-audit").click()');
+        await waitForUI('location.hash === "#audit" && document.getElementById("audit-chapter").value === "1" && document.getElementById("audit-world-selection").textContent.includes("会带入 · 1 条")', "Chapter shortcut did not open the selected chapter’s audit");
         for (const [name, content] of Object.entries(contents)) assert.equal(fs.readFileSync(path.join(created.directory, name), "utf8"), content, "Reading reviews must not rewrite project data");
       } finally {
         await api("/api/workspaces", { path: original });

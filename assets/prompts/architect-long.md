@@ -76,6 +76,8 @@ JSON 数组，每角色字段类型**严格如下**，不得改写为 object：
 
 JSON 数组，每条含：category、rule、boundary。
 
+可选 `id` 在修订时沿用。`keywords` 是能激活该规则的地名、专名与别名数组。`start_chapter`、`end_chapter` 为含首尾的有效章号，未知的一端可省略。每个生效章都必须看到的规则可标 `always_include: true`。其余规则按章纲与章节计划选择。
+
 要求：规则要持续影响决策（资源/代价/限制/势力边界），能支撑中后期升级；世界规则边界与 premise 的写作禁区互相一致。
 
 调用 `save_foundation(type="world_rules", scale="long", content=<JSON数组>)`。

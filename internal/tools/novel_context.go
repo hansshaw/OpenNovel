@@ -154,10 +154,11 @@ func (t *ContextTool) Execute(_ context.Context, args json.RawMessage) (json.Raw
 	reads := &contextReads{}
 
 	if a.Chapter > 0 {
-		// Writer 路径：加载全量基础数据 + 章节上下文
+		// Writer / Editor 共用与目标章节匹配的基础设定。
 		t.buildBaseContext(result, reads)
 		seed := newChapterContextEnvelope()
 		state := t.prepareChapterContext(a.Chapter, &seed, reads)
+		t.buildChapterWorldRules(result, state, reads)
 		seed.apply(result)
 		t.buildChapterContext(result, state, reads)
 		// episodic 是已写入正文的备忘，不是待写素材。

@@ -73,7 +73,13 @@ func (t *CheckConsistencyTool) Execute(_ context.Context, args json.RawMessage) 
 
 	// 对照数据：保留全局性的一致性检查数据，避免重复加载 novel_context 已有的窗口数据
 	if rules, err := t.store.World.LoadWorldRules(); len(rules) > 0 {
-		result["world_rules"] = rules
+		applicable := make([]domain.WorldRule, 0, len(rules))
+		for _, rule := range rules {
+			if rule.AppliesToChapter(a.Chapter) {
+				applicable = append(applicable, rule)
+			}
+		}
+		result["world_rules"] = applicable
 	} else {
 		warn("world_rules", err)
 	}

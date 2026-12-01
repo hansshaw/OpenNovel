@@ -11,6 +11,7 @@ import (
 	"github.com/hansshaw/OpenNovel/internal/bootstrap"
 	"github.com/hansshaw/OpenNovel/internal/domain"
 	"github.com/hansshaw/OpenNovel/internal/store"
+	"github.com/hansshaw/OpenNovel/internal/tools"
 )
 
 type auditChapterRecord struct {
@@ -83,6 +84,14 @@ func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
 	warn("角色快照", err)
 	worldRules, err := st.World.LoadWorldRules()
 	warn("世界规则", err)
+	var worldRuleSelection *tools.WorldRuleSelection
+	if chapter > 0 && len(worldRules) > 0 {
+		preview, previewErr := tools.ChapterWorldRuleSelection(st, chapter, worldRules)
+		warn("本章世界规则预览", previewErr)
+		if previewErr == nil {
+			worldRuleSelection = &preview
+		}
+	}
 	timeline, err := st.World.LoadTimeline()
 	warn("时间线", err)
 	foreshadows, err := st.World.LoadForeshadowLedger()
@@ -95,6 +104,8 @@ func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
 	warn("章节评审", err)
 	globalReview, err := st.World.LoadGlobalReview(chapter)
 	warn("全局评审", err)
+	st.ResolveReviewSources(review)
+	st.ResolveReviewSources(globalReview)
 
 	var record any
 	if chapter > 0 {
@@ -142,6 +153,7 @@ func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
 		"characters":         characters,
 		"characterSnapshots": snapshots,
 		"worldRules":         worldRules,
+		"worldRuleSelection": worldRuleSelection,
 		"timeline":           timeline,
 		"foreshadows":        foreshadows,
 		"relationships":      relationships,

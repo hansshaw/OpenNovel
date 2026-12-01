@@ -159,6 +159,7 @@
     activityTab: "events",
   };
 
+  let referencesPanel = null;
   let versionPanel = null;
   let modelPanel = null;
   let jobsPanel = null;
@@ -394,13 +395,19 @@
     if (!VIEW_META[view]) view = "overview";
     if (!state.data?.directory && PROJECT_VIEWS.has(view)) view = "projects";
     const changedView = state.view !== view;
+    if (view !== "chapters") chapterWorkbench?.leaveFocus(false);
     state.view = view;
+    if (view !== "chapters") referencesPanel?.sync();
     const references = $("#style-reference-panel");
     references.classList.toggle("hidden", !["overview", "chapters"].includes(view));
     references.classList.toggle("chapter-style-reference", view === "chapters");
     $("#style-reference-summary").classList.toggle("hidden", view !== "chapters");
     if (changedView || view !== "chapters") references.open = view !== "chapters";
-    if (["overview", "chapters"].includes(view)) styleReferencesPanel?.load({ quiet: true });
+    if (["overview", "chapters"].includes(view)) {
+      const slot = $(view === "chapters" ? "#chapter-style-slot" : "#overview-style-slot");
+      if (references.parentElement !== slot) slot.append(references);
+      styleReferencesPanel?.load({ quiet: true });
+    }
     for (const section of $$(".view")) {
       section.classList.toggle("hidden", section.id !== `view-${view}`);
     }
@@ -464,6 +471,7 @@
       $("#plan-thread-search").value = "";
       $("#plan-thread-pending").checked = false;
       state.audit = null;
+      renderAudit();
       state.profileDirectory = "";
       state.cocreate = null;
       state.cocreateDirectory = "";
@@ -648,9 +656,15 @@
   }
 
   function renderWorkflowControls(workflow) {
+    const data = state.data || {}, manual = data.project?.mode === "manual";
+    const chapters = Boolean(data.chapters?.length);
+    const needsSetup = Boolean(data.directory && !manual && !data.ready);
+    $("#go-configure-writer").classList.toggle("hidden", !needsSetup);
     $("#go-planning").disabled = !workflow.fingerprint && !workflow.started;
-    $("#go-latest").disabled = !(state.data?.chapters || []).length;
-    $("#go-latest").textContent = workflow.latestChapter ? "查看最新章节 →" : "查看章节规划 →";
+    $("#go-planning").classList.toggle("hidden", manual || (needsSetup && $("#go-planning").disabled));
+    $("#go-latest").classList.toggle("hidden", needsSetup && !chapters);
+    $("#go-latest").disabled = !chapters && !manual;
+    $("#go-latest").textContent = manual && !chapters ? "写第一章 →" : workflow.latestChapter ? "查看最新章节 →" : "查看章节规划 →";
     $("#batch-count").value =
       document.activeElement === $("#batch-count")
         ? $("#batch-count").value
@@ -730,6 +744,7 @@
     const hasProject = Boolean(data.directory);
     const workflow = data.workflow || {};
     const busy = isBusy();
+    referencesPanel?.sync();
     const running = isEngineRunning();
     const ready = Boolean(data.ready);
     const projectNavigationBusy = isProjectNavigationBusy();
@@ -789,6 +804,7 @@
     $("#manual-add-chapter").classList.toggle("hidden", data.project?.mode !== "manual");
     $("#manual-add-chapter").disabled = !hasProject || busy || data.project?.archived;
     $("#chapter-feedback-panel").classList.toggle("hidden", data.project?.mode === "manual");
+    $("#open-chapter-audit").disabled = !hasProject || !state.selectedChapter || Boolean(state.loading.audit);
     $("#refresh-projects").disabled = projectNavigationBusy;
     $("#runtime-model").disabled = busy || Boolean(data.modelConfigurationBusy);
     $("#select-runtime-model").disabled =
@@ -2316,6 +2332,7 @@
     }
     const sourceChanged = selected && state.selectedSource !== (selected.source || "");
     if (sourceChanged) state.selectedSource = selected.source || "";
+    if (!selected || state.reading?.number !== selected.number || state.reading.planned || manual) renderChapterIssues(null);
     const query = $("#chapter-search").value.trim().normalize("NFKC").toLowerCase();
     const terms = query ? query.split(/\s+/) : [];
     const numbered = query.match(/^(?:第\s*)?(\d+)(?:\s*章)?$/);
@@ -2418,6 +2435,7 @@
       const result = await api(`/api/chapters/${encodeURIComponent(chapter)}?${query}`);
       if (request !== state.readingRequest || directory !== state.data?.directory) return;
       state.reading = result;
+      renderChapterIssues(result.review);
       renderReader();
       if (resetScroll) resetChapterScroll();
     } catch (error) {
@@ -2425,6 +2443,7 @@
       $("#reader-meta").textContent = "读取失败";
       $("#reader-title").textContent = "章节不可用";
       $("#reader-content").textContent = error.message;
+      renderChapterIssues(null);
       $("#reader-content").classList.add("empty-state");
       if (resetScroll) resetChapterScroll();
     } finally {
@@ -2507,6 +2526,83 @@
     }
   }
 
+  function locateIssue(issue) {
+    const chapter = issue.source?.chapter;
+    if (!workbenchChapters().some(entry => entry.number === chapter && chapterHasContent(entry))) {
+      toast("作品中找不到这条引文对应的章节。", "error");
+      return;
+    }
+    state.selectedChapter = chapter;
+    if (state.view !== "chapters") setView("chapters");
+    else renderChapters();
+    chapterWorkbench?.showEvidence(issue);
+  }
+
+  function issueCard(issue) {
+    const card = el("article", "review-issue"), heading = el("div", "review-issue-heading");
+    if (issue.severity) heading.append(el("span", "issue-severity", window.NovelReadableData.translated("severity", issue.severity)));
+    if (issue.type) heading.append(el("span", "", window.NovelReadableData.translated("dimension", issue.type)));
+    card.append(heading, el("strong", "issue-description", issue.description));
+    const source = issue.source;
+    if (source?.quote) card.append(el("blockquote", "issue-quote", source.quote));
+    if (issue.evidence && issue.evidence !== source?.quote) card.append(el("p", "issue-evidence", issue.evidence));
+    if (issue.suggestion) card.append(el("p", "issue-suggestion", issue.suggestion));
+    if (source && source.status !== "context") {
+      const located = ["verified", "current_match"].includes(source.status);
+      const footer = el("div", "issue-source");
+      const labels = { verified: "已核对原文", current_match: "旧评审 · 当前稿匹配", ambiguous: "原文有多处匹配",
+        stale: "正文版本已变化", unmatched: "未找到原句", unavailable: "原稿暂不可用" };
+      footer.append(el("span", "", labels[source.status] || "待核对"));
+      if (located) footer.append(button(`定位第 ${source.chapter} 章原句`, "text-button", () => locateIssue(issue)));
+      card.append(footer);
+    }
+    return card;
+  }
+
+  function renderChapterIssues(review) {
+    const issues = review?.issues || [];
+    $("#chapter-review-panel").classList.toggle("hidden", !issues.length);
+    $("#chapter-issue-count").textContent = issues.length ? String(issues.length) : "";
+    $("#chapter-issues").replaceChildren(...issues.map(issueCard));
+  }
+
+  function renderAuditReview(container, review, empty) {
+    if (!review) { renderReadable(container, null, empty); return; }
+    const { issues, dimensions, ...overview } = review;
+    renderReadable(container, overview, empty);
+    if (issues?.length) {
+      const list = el("div", "review-issue-list");
+      list.append(...issues.map(issueCard));
+      container.append(list);
+    }
+    if (dimensions?.length) {
+      const details = el("details", "audit-disclosure"), body = el("div", "readable-view");
+      details.append(el("summary", "", "分项评估"), body);
+      renderReadable(body, dimensions);
+      container.append(details);
+    }
+  }
+
+  function renderRuleSelection(preview, chapter) {
+    const container = $("#audit-world-selection");
+    container.replaceChildren();
+    container.classList.toggle("hidden", !preview);
+    if (!preview) return;
+    container.append(el("h4", "", `第 ${chapter} 章 · 世界规则预览`),
+      el("p", "hint", `按当前章纲与设定推算 · ${number(preview.used_runes)} / ${number(preview.budget_runes)} 字符`));
+    if (preview.over_budget) container.append(el("p", "hint", "常驻规则超出预算，已完整保留。"));
+    for (const [label, items] of [["会带入", preview.included], ["未带入", preview.omitted]]) {
+      const details = el("details", "audit-disclosure");
+      details.append(el("summary", "", `${label} · ${items?.length || 0} 条`));
+      if (items?.length) {
+        const body = el("div", "readable-view");
+        renderReadable(body, items.map(({ rule, reason }) => ({ rule, reason })));
+        details.append(body);
+      }
+      container.append(details);
+    }
+  }
+
   function renderAudit() {
     const audit = state.audit || {};
     const review = audit.review || {};
@@ -2529,7 +2625,15 @@
       audit.chapterRecord,
       "该章节尚无接纳记录。",
     );
-    renderReadable($("#audit-review"), audit.review, "该章节尚无评审。");
+    const reviewContainer = $("#audit-review");
+    renderAuditReview(reviewContainer, audit.review, "该章节尚无评审。");
+    if (audit.globalReview) {
+      const details = el("details", "audit-disclosure"), body = el("div", "readable-view");
+      details.append(el("summary", "", "全书评审"), body);
+      renderAuditReview(body, audit.globalReview, "尚无全书评审。");
+      reviewContainer.append(details);
+    }
+    renderRuleSelection(audit.worldRuleSelection, audit.chapter);
     renderReadable(
       $("#audit-facts"),
       {
@@ -3478,8 +3582,16 @@
       setView("projects"),
     );
     $("#go-planning").addEventListener("click", () => setView("planning"));
+    $("#go-configure-writer").addEventListener("click", () => {
+      mediaPanel?.showSettings("text");
+      modelPanel?.openSettings();
+    });
     $("#go-latest").addEventListener("click", () => {
       setView("chapters");
+      if (state.data?.project?.mode === "manual" && !state.data?.chapters?.length) {
+        $("#manual-add-chapter").click();
+        return;
+      }
       const chapter = state.data?.workflow?.latestChapter;
       if (chapter) readChapter(chapter, "");
     });
@@ -3549,6 +3661,11 @@
     $("#send-chapter-feedback").addEventListener("click", sendChapterFeedback);
     $("#accept-chapter").addEventListener("click", acceptChapter);
     $("#refresh-audit").addEventListener("click", loadAudit);
+    $("#open-chapter-audit").addEventListener("click", () => {
+      if (!state.selectedChapter || state.loading.audit) return;
+      $("#audit-chapter").value = String(state.selectedChapter);
+      setView("audit");
+    });
     $("#audit-chapter").addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
@@ -3641,6 +3758,9 @@
   }
 
   async function init() {
+    referencesPanel = window.NovelChapterReferences.create({
+      api, el, getContext: () => ({ directory: state.data?.directory || "", chapter: Number(state.selectedChapter || 0), view: state.view, epoch: state.epoch }),
+    });
     mediaPanel = window.NovelMedia.create({
       api, el, button, getContext: () => ({ directory: state.data?.directory || "", chapter: Number(state.selectedChapter || 0), epoch: state.epoch }),
       getChapters: workbenchChapters, setView, toast,

@@ -985,7 +985,7 @@ func TestEngine_PauseWithEditorDispatchWaitsForRewriteQueue(t *testing.T) {
 					{"dimension": "aesthetic", "score": 55, "comment": "语气不符(引用:原文第一段)"},
 				},
 				"issues": []map[string]any{{
-					"type": "aesthetic", "severity": "error", "description": "语气", "evidence": "原文", "suggestion": "改冷",
+					"type": "aesthetic", "severity": "error", "description": "语气", "evidence": "原文", "source": nil, "suggestion": "改冷",
 					"chapters": []int{1}, "requires_change": true,
 				}},
 				"contract_status": nil, "contract_misses": []string{}, "contract_notes": nil,

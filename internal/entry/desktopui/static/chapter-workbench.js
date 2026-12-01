@@ -14,6 +14,9 @@
       let observedSource = "", observedBusy = false, editorNeedsRefresh = false;
       let original = null;
       let editorMode = false;
+      let focusSession = null;
+      let scopedRewrite = null, requestedEvidence = null, locatedEvidence = null;
+      const editorText = () => $("edit-chapter-content");
       const contextKey = (context) => `${context.directory || ""}\n${context.chapter || 0}`;
       const valid = (context, token) => token === generation && key === contextKey(context) && contextKey(context) === contextKey(getContext()) && context.epoch === getContext().epoch;
       const selection = () => {
@@ -25,6 +28,8 @@
       const planValue = (value) => JSON.stringify([value.title, value.volumeTitle, value.coreEvent, value.hook, value.scenes, value.setups || [], value.payoffs || []]);
       const dirtyPlan = () => Boolean(current?.loaded && planValue(current.value) !== planValue(current.base));
       const dirtyContent = () => Boolean(current?.loaded && current.value.content !== current.base.content);
+      const exactOriginalHash = () => current?.loaded && original?.content === current.base.content ? current.selectionBaseHash : "";
+      const outdatedSelection = version => Boolean(version?.selection && exactOriginalHash() && version.selection.baseHash !== exactOriginalHash());
       const selectedNumbers = () => {
         const chosen = selection().chapters;
         if (!chosen.size) return [];
@@ -90,18 +95,24 @@
       }
 
       function fillEditor() {
-        for (const [field, id] of Object.entries(fields)) $(id).value = listFields.includes(field) ? (current?.value[field] || []).join("\n") : current?.value[field] || "";
+        for (const [field, id] of Object.entries(fields)) {
+          const value = listFields.includes(field) ? (current?.value[field] || []).join("\n") : current?.value[field] || "";
+          if ($(id).value !== value.replace(/\r\n?/g, "\n")) $(id).value = value;
+        }
       }
 
       function syncDisabled() {
         const context = getContext(), busy = isBusy() || saving;
         const loaded = Boolean(current?.loaded && context.chapter);
+        $("chapter-focus-toggle").disabled = !focusSession && (!loaded || busy || !(current?.hasContent || current?.manual));
         for (const [field, id] of Object.entries(fields)) $(id).disabled = !loaded || busy || (field === "content" ? !(current?.hasContent || current?.manual) : !current?.hasPlan);
         $("save-chapter-plan").disabled = !loaded || !current?.hasPlan || busy || !dirtyPlan();
         $("save-chapter-content").disabled = !loaded || !(current?.hasContent || current?.manual) || busy || !dirtyContent();
         $("reset-chapter-edits").disabled = !loaded || busy || (!dirtyPlan() && !dirtyContent());
         $("reload-chapter-versions").disabled = !context.chapter || loadingVersions;
-        $("apply-chapter-version").disabled = busy || !selectedVersion || versions.find((version) => version.id === selectedVersion)?.active !== false;
+        const viewed = versions.find(version => version.id === selectedVersion);
+        $("apply-chapter-version").disabled = busy || !viewed || viewed.active || outdatedSelection(viewed);
+        $("stale-selection-notice").classList.toggle("hidden", !viewed || viewed.active || !outdatedSelection(viewed));
         $("compare-chapter-version").disabled = !original || !versions.some(version => version.id === selectedVersion && !version.active);
         $("sync-chapter-revisions").disabled = busy || !syncRequired;
         $("chapter-draft-recovery").classList.toggle("hidden", !current?.recovery);
@@ -119,6 +130,115 @@
         $("select-rewrite-chapters").disabled = numbers.length >= 100 || !matches.some(chapter => !selection().chapters.has(chapter.number));
         $("clear-rewrite-chapters").disabled = !selection().chapters.size;
         $("send-chapter-feedback").textContent = numbers.length ? `按指令重写所选 ${numbers.length} 章` : "按指令重写当前章";
+        if (requestedEvidence && current?.loaded && !editorText().disabled) highlightEvidence();
+        syncSelection();
+      }
+
+      function syncSelection() {
+        const context = getContext(), field = editorText();
+        const available = !context.manual && current?.hasContent && canRewrite(getChapters().find(ch => ch.number === context.chapter));
+        const enabled = available && context.approved && current.selectionBaseHash && !dirtyContent() && !syncRequired && !isBusy() && !saving;
+        const hasRange = Number.isInteger(field.selectionStart) && field.selectionEnd > field.selectionStart;
+        $("rewrite-text-selection").classList.toggle("hidden", !available);
+        $("selection-hint").classList.toggle("hidden", !available);
+        $("rewrite-text-selection").disabled = !enabled || !hasRange;
+        $("selection-hint").textContent = dirtyContent() || syncRequired ? "保存并同步正文后可改写选段。"
+          : !context.approved ? "确认当前规划后可改写选段。"
+          : hasRange ? "已选中文字，可生成局部改写候选。" : "选中正文中的文字后可局部改写。";
+        if (scopedRewrite) $("submit-selection").disabled = !enabled || scopedRewrite.baseHash !== current?.selectionBaseHash;
+      }
+
+      function showEvidence(issue) {
+        const source = issue?.source;
+        if (!source || source.chapter !== getContext().chapter || !["verified", "current_match"].includes(source.status)) return;
+        requestedEvidence = issue;
+        jumpToRegion("editor");
+        if (current?.loaded && !editorText().disabled) highlightEvidence();
+        else if (!loading && !getContext().busy) loadEditor();
+        else if (getContext().busy) { requestedEvidence = null; toast("请在本章任务结束后定位原文。", "error"); }
+      }
+
+      function highlightEvidence() {
+        if (!requestedEvidence) return;
+        const issue = requestedEvidence, source = issue.source, field = editorText();
+        requestedEvidence = null;
+        if (dirtyContent() || current?.selectionBaseHash !== source.content_hash ||
+            !Number.isInteger(source.start) || !Number.isInteger(source.end) || source.start < 0 || source.end <= source.start ||
+            source.end > field.value.length || field.value.slice(source.start, source.end) !== source.quote) {
+          toast("正文已变化，无法在当前稿准确定位这条引文。", "error");
+          return;
+        }
+        locatedEvidence = issue;
+        field.focus({ preventScroll: true });
+        field.setSelectionRange(source.start, source.end);
+        field.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+        scrollToTextOffset(field, source.start);
+        syncSelection();
+      }
+
+      // A textarea has no DOM range geometry. Measure the start of the quoted
+      // line using the actual wrap width and typography, including soft wraps.
+      function scrollToTextOffset(field, offset) {
+        const style = window.getComputedStyle(field);
+        const mirror = document.createElement("div");
+        for (const prop of ["fontFamily", "fontSize", "fontWeight", "fontStyle", "lineHeight", "letterSpacing",
+          "padding", "whiteSpace", "overflowWrap", "wordBreak", "tabSize", "textIndent", "direction", "textAlign"]) {
+          mirror.style[prop] = style[prop];
+        }
+        Object.assign(mirror.style, { position: "fixed", visibility: "hidden", pointerEvents: "none",
+          top: "0", left: "0", width: field.clientWidth + "px", boxSizing: "border-box" });
+        mirror.setAttribute("aria-hidden", "true");
+        mirror.append(document.createTextNode(field.value.slice(0, offset)));
+        const marker = document.createElement("span");
+        marker.textContent = String.fromCodePoint(field.value.codePointAt(offset) ?? 0x200b);
+        mirror.append(marker);
+        document.body.append(mirror);
+        const top = marker.getBoundingClientRect().top - mirror.getBoundingClientRect().top;
+        mirror.remove();
+        field.scrollTop = Math.max(0, top - field.clientHeight / 3);
+      }
+
+      function openSelection() {
+        syncSelection();
+        if ($("rewrite-text-selection").disabled) return;
+        const field = editorText(), start = field.selectionStart, end = field.selectionEnd;
+        const quote = field.value.slice(start, end);
+        if (!quote.trim()) { toast("请选择包含正文的片段。", "error"); return; }
+        scopedRewrite = { chapter: getContext().chapter, baseHash: current.selectionBaseHash, start, end };
+        $("selection-caption").textContent = `第 ${scopedRewrite.chapter} 章 · 已选 ${Array.from(quote).length} 字`;
+        $("selection-quote").textContent = quote;
+        const source = locatedEvidence?.source;
+        $("selection-instruction").value = source?.content_hash === scopedRewrite.baseHash && source.start === start && source.end === end
+          ? locatedEvidence.suggestion || locatedEvidence.description || "" : "";
+        $("selection-status").textContent = "选区外的文字将逐字保留。生成后可与正式版对照。";
+        $("selection-dialog").showModal();
+        $("selection-instruction").focus();
+        syncSelection();
+      }
+
+      async function submitSelection(event) {
+        event.preventDefault();
+        const selection = scopedRewrite, context = { ...getContext() }, token = generation;
+        syncSelection();
+        if (!selection || $("submit-selection").disabled) return;
+        const instruction = $("selection-instruction").value.trim();
+        if (!instruction) { $("selection-status").textContent = "请填写修改要求。"; $("selection-instruction").focus(); return; }
+        setBusy("chapterRewrite", true);
+        $("submit-selection").disabled = true;
+        $("selection-status").textContent = "正在提交选段改写……";
+        try {
+          await api("/api/chapter-rewrites", { method: "POST", body: { directory: context.directory, chapters: [selection.chapter], instruction, selection, autoApply: false } });
+          if (!valid(context, token)) return;
+          if ($("selection-dialog").open) $("selection-dialog").close();
+          $("chapter-feedback-status").textContent = "选段改写已提交，完成后可在正文版本中对照候选。";
+          toast("已提交选段改写");
+          await refresh();
+        } catch (error) {
+          if (valid(context, token)) {
+            $("selection-status").textContent = "选段改写失败：" + error.message;
+            if (!$("selection-dialog").open) toast($("selection-status").textContent, "error");
+          }
+        } finally { setBusy("chapterRewrite", false); if (valid(context, token)) syncDisabled(); }
       }
 
       function renderVersions() {
@@ -128,7 +248,7 @@
         else if (!versions.length) list.append(el("p", "empty-state", loadingVersions ? "正在读取版本……" : "本章暂无正文版本。完成生成后可在此查看与选择。"));
         for (const version of versions) {
           const active = selectedVersion === version.id;
-          const item = button(`版本 ${version.number}${version.active ? " · 当前正式版" : ""}`, `chapter-version-button${active ? " selected" : ""}`, () => selectVersion(version.id));
+          const item = button(`版本 ${version.number}${version.active ? " · 当前正式版" : version.kind === "selection" ? " · 选段改写" : ""}`, `chapter-version-button${active ? " selected" : ""}`, () => selectVersion(version.id));
           item.setAttribute("aria-pressed", active ? "true" : "false");
           item.title = [version.title, version.instruction, version.createdAt ? new Date(version.createdAt).toLocaleString() : ""].filter(Boolean).join(" · ");
           list.append(item);
@@ -172,6 +292,7 @@
       }
 
       function setEditorMode(edit, focus = false) {
+        if (!edit) leaveFocus(false);
         editorMode = Boolean(edit);
         window.ainovelMobile?.showChapterRegion(editorMode ? "editor" : "reader");
         $("chapter-reader").classList.toggle("hidden", editorMode);
@@ -186,6 +307,59 @@
           if (editorMode) revealControl($("chapter-editor-fields"), target);
           else target.focus?.({ preventScroll: true });
         }
+      }
+
+      function editorPosition() {
+        const field = editorText();
+        return { start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection,
+          top: field.scrollTop, left: field.scrollLeft };
+      }
+
+      function restoreEditorPosition(position, focus) {
+        const field = editorText();
+        if (focus && !field.disabled) field.focus({ preventScroll: true });
+        field.setSelectionRange?.(position.start, position.end, position.direction);
+        field.scrollTop = position.top;
+        field.scrollLeft = position.left;
+      }
+
+      function enterFocus() {
+        const dialog = $("chapter-focus-dialog");
+        if (focusSession || $("chapter-focus-toggle").disabled || $("view-chapters").classList.contains("hidden") ||
+            document.querySelector("dialog[open], .mobile-menu-open")) return;
+        setEditorMode(true);
+        const position = editorPosition();
+        focusSession = { position, fieldsTop: $("chapter-editor-fields").scrollTop, workspaceTop: $("chapter-workspace").scrollTop };
+        dialog.setAttribute("role", "dialog");
+        dialog.setAttribute("aria-label", "专注写作");
+        $("chapter-manuscript-label").textContent = current.value.title || `第 ${getContext().chapter} 章`;
+        $("chapter-focus-toggle").textContent = "退出专注";
+        $("chapter-focus-toggle").title = "退出专注写作（Esc 或 F8）";
+        dialog.showModal();
+        restoreEditorPosition(position, true);
+        focusSession.expandedTop = editorText().scrollTop;
+      }
+
+      function leaveFocus(refocus = true) {
+        if (!focusSession) return;
+        const session = focusSession, position = editorPosition(), dialog = $("chapter-focus-dialog");
+        focusSession = null;
+        if (!refocus) {
+          for (const child of document.querySelectorAll("dialog[data-chapter-focus-child][open]")) child.close();
+        }
+        if (position.top === session.expandedTop && position.start === session.position.start && position.end === session.position.end) {
+          position.top = session.position.top;
+        }
+        if (dialog.open) dialog.close();
+        dialog.setAttribute("role", "presentation");
+        dialog.removeAttribute("aria-label");
+        $("chapter-manuscript-label").textContent = "当前正式版正文";
+        $("chapter-focus-toggle").textContent = "专注写作";
+        $("chapter-focus-toggle").title = "专注写作（F8）";
+        restoreEditorPosition(position, refocus);
+        $("chapter-editor-fields").scrollTop = session.fieldsTop;
+        $("chapter-workspace").scrollTop = session.workspaceTop;
+        syncDisabled();
       }
 
       function jumpToRegion(region) {
@@ -254,7 +428,7 @@
           if (result.directory !== context.directory || Number(result.chapter) !== context.chapter) throw new Error("返回的章节不匹配，请刷新重试。");
           if (current?.loaded && (dirtyPlan() || dirtyContent())) return;
           const value = editorValues(result);
-          current = { loaded: true, value: structuredClone(value), base: structuredClone(value), revision: result.revision, hasContent: Boolean(result.hasContent), manual: Boolean(result.manual), hasPlan: result.hasPlan !== false };
+          current = { loaded: true, value: structuredClone(value), base: structuredClone(value), revision: result.revision, selectionBaseHash: result.selectionBaseHash, hasContent: Boolean(result.hasContent), manual: Boolean(result.manual), hasPlan: result.hasPlan !== false };
           const backup = readBackup(key);
           if (backup) {
             if (backup.revision === result.revision) {
@@ -269,7 +443,7 @@
             ? "已恢复上次未保存的手机草稿，核对后点击保存。正式内容尚未改变。"
             : current.manual ? "手动创作：可以修改标题、撰写或清空正文。正文每次保存都会保留历史版本。" : "编辑规划后需重新审查并确认，后续生成将使用保存的规划。正文保存会留存原版并采用新版本。");
         } catch (error) {
-          if (valid(context, token)) { editorNeedsRefresh = true; message(`编辑内容读取失败：${error.message}`); }
+          if (valid(context, token)) { requestedEvidence = null; editorNeedsRefresh = true; message(`编辑内容读取失败：${error.message}`); }
         } finally {
           if (valid(context, token)) { loading = false; syncDisabled(); }
         }
@@ -278,9 +452,12 @@
       function sync() {
         const context = getContext(), nextKey = contextKey(context);
         if (key !== nextKey || activeEpoch !== context.epoch) {
+          leaveFocus(false);
           key = nextKey;
           activeEpoch = context.epoch;
           generation++;
+          requestedEvidence = locatedEvidence = scopedRewrite = null;
+          if ($("selection-dialog").open) $("selection-dialog").close();
           comparison.close();
           original = null;
           loading = loadingVersions = saving = false;
@@ -355,6 +532,7 @@
           // Acknowledge the captured draft even if its form is no longer shown,
           // so returning to it does not reuse an already-consumed revision.
           draft.revision = result.revision;
+          draft.selectionBaseHash = result.selectionBaseHash;
           draft.hasContent = Boolean(result.hasContent);
           draft.manual = Boolean(result.manual);
           draft.hasPlan = result.hasPlan !== false;
@@ -439,6 +617,25 @@
       }
 
       function bindEvents() {
+        $("chapter-focus-toggle").addEventListener("click", () => focusSession ? leaveFocus() : enterFocus());
+        $("chapter-focus-dialog").addEventListener("cancel", event => { event.preventDefault(); leaveFocus(); });
+        $("chapter-focus-dialog").addEventListener("close", () => { if (!$("chapter-focus-dialog").open) leaveFocus(); });
+        document.addEventListener("keydown", event => {
+          if (event.key !== "F8" || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+              event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || $("view-chapters").classList.contains("hidden") ||
+              document.querySelector("dialog[open]:not(#chapter-focus-dialog), .mobile-menu-open") || $("chapter-focus-toggle").disabled) return;
+          event.preventDefault();
+          if (focusSession) leaveFocus(); else enterFocus();
+        });
+        $("rewrite-text-selection").addEventListener("click", openSelection);
+        for (const event of ["select", "selectionchange", "keyup", "pointerup"]) editorText().addEventListener(event, syncSelection);
+        $("selection-form").addEventListener("submit", submitSelection);
+        for (const id of ["cancel-selection", "close-selection"]) $(id).addEventListener("click", () => $("selection-dialog").close());
+        $("selection-dialog").addEventListener("close", () => {
+          if ($("selection-dialog").open) return;
+          scopedRewrite = null;
+          $("selection-quote").textContent = $("selection-instruction").value = "";
+        });
         $("chapter-read-tab").addEventListener("click", () => setEditorMode(false));
         $("chapter-edit-tab").addEventListener("click", () => setEditorMode(true));
         for (const region of ["directory", "reader", "editor", "feedback"]) $("chapter-jump-" + region).addEventListener("click", () => jumpToRegion(region));
@@ -464,7 +661,7 @@
         $("reload-chapter-versions").addEventListener("click", () => loadVersions({ force: true }));
         $("compare-chapter-version").addEventListener("click", () => {
           const version = versions.find(item => item.id === selectedVersion && !item.active);
-          if (original && version) comparison.open(getContext().chapter, original, version);
+          if (original && version) comparison.open(getContext().chapter, original, version, exactOriginalHash());
         });
         $("apply-chapter-version").addEventListener("click", applyVersion);
         $("sync-chapter-revisions").addEventListener("click", syncRevisions);
@@ -489,7 +686,7 @@
         }
       }
 
-      return { sync, syncDisabled, chapterRow, renderReading, rewrite, onResult, bindEvents, loadEditor, loadVersions, saveEdits, applyVersion, selectVersion, setEditorMode, jumpToRegion };
+      return { sync, syncDisabled, chapterRow, renderReading, rewrite, onResult, bindEvents, loadEditor, loadVersions, saveEdits, applyVersion, selectVersion, setEditorMode, jumpToRegion, showEvidence, leaveFocus };
     },
   };
 })();

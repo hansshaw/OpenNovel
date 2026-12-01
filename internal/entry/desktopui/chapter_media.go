@@ -32,7 +32,7 @@ type chapterMediaListView struct {
 	Items     []chapterMediaItemView `json:"items"`
 }
 
-func (s *Server) chapterMediaDirectoryLocked(w http.ResponseWriter, directory string, chapter int, mutation bool) bool {
+func (s *Server) chapterDirectoryLocked(w http.ResponseWriter, directory string, chapter int, mutation bool) bool {
 	if directory == "" || directory != s.dir {
 		fail(w, 409, "当前项目已切换，请刷新后重试")
 		return false
@@ -53,7 +53,7 @@ func (s *Server) chapterMediaDirectoryLocked(w http.ResponseWriter, directory st
 	st := store.NewStore(directory)
 	outline, err := st.Outline.LoadOutlineView()
 	if err != nil {
-		s.chapterMediaErrorLocked(w, err)
+		fail(w, http.StatusInternalServerError, "章节资料读取失败："+s.redactLocked(err.Error()))
 		return false
 	}
 	for _, entry := range outline {
@@ -63,7 +63,7 @@ func (s *Server) chapterMediaDirectoryLocked(w http.ResponseWriter, directory st
 	}
 	progress, err := st.Progress.Load()
 	if err != nil {
-		s.chapterMediaErrorLocked(w, err)
+		fail(w, http.StatusInternalServerError, "章节资料读取失败："+s.redactLocked(err.Error()))
 		return false
 	}
 	if progress != nil && (slices.Contains(progress.CompletedChapters, chapter) || progress.InProgressChapter == chapter) {
@@ -122,7 +122,7 @@ func (s *Server) chapterMedia(w http.ResponseWriter, r *http.Request) {
 	directory := r.URL.Query().Get("directory")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.chapterMediaDirectoryLocked(w, directory, chapter, false) {
+	if !s.chapterDirectoryLocked(w, directory, chapter, false) {
 		return
 	}
 	view, err := s.chapterMediaListLocked(chapter)
@@ -176,7 +176,7 @@ func (s *Server) uploadChapterMedia(w http.ResponseWriter, r *http.Request, chap
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.chapterMediaDirectoryLocked(w, directory, chapter, true) {
+	if !s.chapterDirectoryLocked(w, directory, chapter, true) {
 		return
 	}
 	err = s.withChapterMediaWriteLocked(func() error { _, err := chaptermedia.Add(directory, chapter, upload, caption, placement); return err })
@@ -216,7 +216,7 @@ func (s *Server) editChapterMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.chapterMediaDirectoryLocked(w, req.Directory, chapter, true) {
+	if !s.chapterDirectoryLocked(w, req.Directory, chapter, true) {
 		return
 	}
 	err = s.withChapterMediaWriteLocked(func() error {
@@ -245,7 +245,7 @@ func (s *Server) chapterMediaContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	if !s.chapterMediaDirectoryLocked(w, r.URL.Query().Get("directory"), chapter, false) {
+	if !s.chapterDirectoryLocked(w, r.URL.Query().Get("directory"), chapter, false) {
 		s.mu.Unlock()
 		return
 	}

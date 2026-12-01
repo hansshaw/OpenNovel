@@ -19,10 +19,11 @@ const (
 	storyUncertain = "uncertain"
 )
 
-// synthesisSchemaVersion 纳入 RangeDigest / synthesis InputDigest，升级综合契约时递增以失效已落盘工件。
+// 区间摘要和全书综合各自绑定对应的 schema；世界规则变更只需重做全书综合。
 // synthesizePromptVersion 纳入 synthesis InputDigest，改综合 prompt 时递增，否则旧 synthesis 仍被误判有效。
 const (
-	synthesisSchemaVersion  = 3
+	rangeSchemaVersion      = 3
+	synthesisSchemaVersion  = 4
 	synthesizePromptVersion = "synthesize-v3"
 	rangePromptVersion      = "range-v2" // 纳入 rangeInputDigest，改 Range prompt 时递增，否则旧区间摘要仍被误判有效
 )
@@ -254,7 +255,7 @@ func rangeDigestPath(startChapter, endChapter int) string {
 
 // rangeInputDigest 绑定该连续区间的紧凑事实与 Range prompt/schema 版本（RFC §6.3）。
 func rangeInputDigest(facts []ImportedChapterFacts) string {
-	return Digest([]byte(fmt.Sprintf("range\x00%s\x00v%d\x00%s", rangePromptVersion, synthesisSchemaVersion, compactFacts(facts))))
+	return Digest([]byte(fmt.Sprintf("range\x00%s\x00v%d\x00%s", rangePromptVersion, rangeSchemaVersion, compactFacts(facts))))
 }
 
 func synthesizeBook(ctx context.Context, m callModel, systemPrompt, payload string, n, maxTokens int, prof callProfile) (*BookSynthesis, error) {
@@ -289,6 +290,9 @@ func validateSynthesis(s *BookSynthesis, n int) error {
 	}
 	if len(s.Characters) == 0 {
 		return fmt.Errorf("characters 为空")
+	}
+	if err := domain.ValidateWorldRules(s.WorldRules); err != nil {
+		return err
 	}
 	if !validPlanningTiers[s.PlanningTier] {
 		return fmt.Errorf("planning_tier 非法：%q", s.PlanningTier)
@@ -333,10 +337,14 @@ func validateStructure(structure []ImportedVolumeRange, n int) error {
 // synthesisInputDigest 绑定有序逐章分析集合的紧凑事实 + 综合 prompt/schema 版本（RFC §6.3 / 不变量 6）。
 // 纳入版本，改综合契约后旧 synthesis 自然失效重做。
 func synthesisInputDigest(facts []ImportedChapterFacts) string {
+	return synthesisDigestForSchema(facts, synthesisSchemaVersion)
+}
+
+func synthesisDigestForSchema(facts []ImportedChapterFacts, version int) string {
 	var b strings.Builder
 	b.WriteString("synthesize\x00")
 	b.WriteString(synthesizePromptVersion)
-	fmt.Fprintf(&b, "\x00v%d", synthesisSchemaVersion)
+	fmt.Fprintf(&b, "\x00v%d", version)
 	for _, f := range facts {
 		b.WriteByte(0)
 		b.WriteString(compactFact(f))

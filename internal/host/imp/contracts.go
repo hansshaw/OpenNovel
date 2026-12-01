@@ -130,6 +130,11 @@ var synthesisContract = llmcontract.Contract{
 			schema.Property("category", schema.String("规则类别")).Required(),
 			schema.Property("rule", schema.String("规则描述")).Required(),
 			schema.Property("boundary", schema.String("不可违反的边界")).Required(),
+			schema.Property("id", nullableString("已有明确标识时沿用，否则 null")).Required(),
+			schema.Property("keywords", stringList("能激活本条的专名或别名，缺少可靠触发词时传空数组")).Required(),
+			schema.Property("start_chapter", llmcontract.Nullable(schema.Int("最早可供写作引用的章号；无法确定时 null"))).Required(),
+			schema.Property("end_chapter", llmcontract.Nullable(schema.Int("正文明确的最后生效章；无终止章时 null"))).Required(),
+			schema.Property("always_include", schema.Bool("在每个生效章节都必须看到的全书规则才传 true")).Required(),
 		))).Required(),
 		schema.Property("structure", schema.Array("卷与弧的连续章节范围", schema.Object(
 			schema.Property("title", schema.String("卷标题")).Required(),

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hansshaw/OpenNovel/internal/domain"
 	"github.com/hansshaw/OpenNovel/internal/store"
 	"github.com/hansshaw/OpenNovel/internal/tools"
 )
@@ -89,6 +90,61 @@ func TestRunEndToEnd(t *testing.T) {
 	// --continue：不设导入完成 Hold（交由 host 自动接力）。
 	if meta, _ := st.RunMeta.Load(); meta != nil && meta.AdvanceHold != nil {
 		t.Fatalf("--continue 不应留下导入完成 Hold：%+v", meta.AdvanceHold)
+	}
+}
+
+// Exercise the native contract with a scoped rule, then restore a v3 import
+// interrupted after its legacy rule had already been written to the book.
+func TestImportResumesCompatibleWorldRules(t *testing.T) {
+	st := store.NewStore(t.TempDir())
+	if err := st.Init(); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(st.Dir(), "book.txt")
+	if err := os.WriteFile(src, []byte("第一章\n灯塔入夜禁行。"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	synthesis := strings.Replace(synthesisFixtureJSON(1, storyUncertain), `"world_rules":[]`,
+		`"world_rules":[{"category":"society","rule":"入夜禁行","boundary":"日落闭门","id":null,"keywords":["灯塔"],"start_chapter":1,"end_chapter":null,"always_include":false}]`, 1)
+	m := &nativeImportModel{mockModel: &mockModel{responses: []string{
+		boundariesJSON(boundaryFixture("L1", "", kindChapter, "第一章")),
+		`{"chapters":[` + factsJSON(1, "第一章") + `]}`, synthesis,
+	}}}
+	run := func(model callModel, opts Options) {
+		t.Helper()
+		events, err := Run(t.Context(), testDeps(st, model), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for ev := range events {
+			if ev.Stage == StageError {
+				t.Fatal(ev.Err)
+			}
+		}
+	}
+	run(m, Options{SourcePath: src, AutoConfirm: true})
+	ws := OpenWorkspace(st.Dir())
+	artifact, err := readArtifact[BookSynthesis](ws, fileSynthesis)
+	if err != nil || len(artifact.Payload.WorldRules) != 1 || artifact.Payload.WorldRules[0].StartChapter != 1 ||
+		len(artifact.Payload.WorldRules[0].Keywords) != 1 || artifact.Payload.WorldRules[0].EndChapter != 0 {
+		t.Fatalf("strict import of world rule: %+v, %v", artifact, err)
+	}
+	artifact.Payload.WorldRules = []domain.WorldRule{{Category: "society", Rule: "入夜禁行", Boundary: "日落闭门"}}
+	if err := st.World.SaveWorldRules(artifact.Payload.WorldRules); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := loadPriorFactsStrict(ws, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyDigest := Digest([]byte("synthesize\x00synthesize-v3\x00v3\x00" + compactFact(facts[0])))
+	if err := writeArtifact(ws, fileSynthesis, legacyDigest, artifact.Payload); err != nil {
+		t.Fatal(err)
+	}
+	resumeModel := &mockModel{responses: []string{"{}"}}
+	run(resumeModel, Options{StoryResolution: storyClosed})
+	if active, done, err := ResumeStatus(st); err != nil || !active || !done || resumeModel.i != 0 {
+		t.Fatalf("resume: active=%v done=%v model calls=%d error=%v", active, done, resumeModel.i, err)
 	}
 }
 

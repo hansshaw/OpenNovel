@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hansshaw/OpenNovel/internal/bootstrap"
 	"github.com/hansshaw/OpenNovel/internal/domain"
@@ -82,6 +83,14 @@ func (h *Host) requireNoPendingChapterTransaction() error {
 // a candidate manuscript. The original files, acceptance records and progress
 // stay unchanged unless the user explicitly selected autoApply.
 func (h *Host) RewriteWorkbenchChapters(ctx context.Context, chapters []int, instruction string, autoApply bool) ([]domain.ChapterVersion, error) {
+	return h.rewriteWorkbenchChapters(ctx, chapters, instruction, autoApply, nil)
+}
+
+func (h *Host) RewriteWorkbenchSelection(ctx context.Context, selection domain.ChapterSelection, instruction string, autoApply bool) ([]domain.ChapterVersion, error) {
+	return h.rewriteWorkbenchChapters(ctx, []int{selection.Chapter}, instruction, autoApply, &selection)
+}
+
+func (h *Host) rewriteWorkbenchChapters(ctx context.Context, chapters []int, instruction string, autoApply bool, selection *domain.ChapterSelection) ([]domain.ChapterVersion, error) {
 	ctx, done, err := h.beginChapterVersionOperation(ctx, "批量重写章节")
 	if err != nil {
 		return nil, err
@@ -133,6 +142,17 @@ func (h *Host) RewriteWorkbenchChapters(ctx context.Context, chapters []int, ins
 			return nil, fmt.Errorf("仅支持不重复的已完成章节")
 		}
 	}
+	var selectedInput map[string]string
+	if selection != nil {
+		source, err := h.store.Drafts.LoadChapterText(selection.Chapter)
+		if err != nil {
+			return nil, err
+		}
+		selectedInput, err = chapterSelectionInput(*selection, source)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := h.store.RunMeta.UpdateWorkbench(func(w *domain.WorkbenchControl) error {
 		for _, chapter := range chapters {
 			w.Feedback = append(w.Feedback, domain.WorkbenchFeedback{Kind: "chapter", Chapter: chapter, Text: instruction, Time: time.Now().Format(time.RFC3339)})
@@ -166,6 +186,9 @@ func (h *Host) RewriteWorkbenchChapters(ctx context.Context, chapters []int, ins
 		if entry != nil && entry.Title != "" {
 			title = entry.Title
 		}
+		if selection != nil && domain.ChapterSourceSHA256(content) != selection.BaseHash {
+			return versions, fmt.Errorf("选区对应的正文已变化，请刷新后重新选择")
+		}
 		if _, err := h.store.ChapterVersions.EnsureCurrent(chapter, title, content); err != nil {
 			return versions, err
 		}
@@ -175,11 +198,18 @@ func (h *Host) RewriteWorkbenchChapters(ctx context.Context, chapters []int, ins
 		if err != nil {
 			return versions, err
 		}
-		payload, err := json.Marshal(map[string]any{"chapter": chapter, "title": title, "instruction": instruction, "original_content": content, "novel_context": json.RawMessage(currentContext)})
+		request := map[string]any{"chapter": chapter, "title": title, "instruction": instruction, "novel_context": json.RawMessage(currentContext)}
+		system := "你是小说章节重写作者。以 original_content 为底稿，按 instruction 指定的范围与篇幅修改。用户明确要求的字数和局部修改优先于内置写作建议。只改指定片段时，其余正文原样保留。保持本书用户原则、已确认设定、人物口吻和章节规划。仿写参考只借鉴表达，不照搬句子或情节。用原文已铺垫的细节兑现线索，让人物按当时已知的信息行动。若有 working_memory.following_chapter_opening，让章末接得上下一章。写完核对改动是否完成、前后动作与人物关系是否连贯。仅输出含原章节标题的完整候选正文。"
+		if selection != nil {
+			request["selection"] = selectedInput
+			system = `你是小说局部改写作者。只按 instruction 修改 selection.text，before 和 after 是相邻原文，用于衔接。遵守书中已确认的事实、风格和人物口吻。仅输出一个 JSON 对象 {"replacement":"选区替换后的文本"}，保持必要的换行和空白；作者明确要求删除选区时可返回空字符串。不要输出章节全文、解释或代码围栏。`
+		} else {
+			request["original_content"] = content
+		}
+		payload, err := json.Marshal(request)
 		if err != nil {
 			return versions, err
 		}
-		system := "你是小说章节重写作者。以 original_content 为底稿，按 instruction 指定的范围与篇幅修改。用户明确要求的字数和局部修改优先于内置写作建议。只改指定片段时，其余正文原样保留。保持本书用户原则、已确认设定、人物口吻和章节规划。仿写参考只借鉴表达，不照搬句子或情节。用原文已铺垫的细节兑现线索，让人物按当时已知的信息行动。若有 working_memory.following_chapter_opening，让章末接得上下一章。写完核对改动是否完成、前后动作与人物关系是否连贯。仅输出含原章节标题的完整候选正文。"
 		if h.bundle.Voice != "" {
 			system += "\n\n写作标准：\n" + h.bundle.Voice
 		}
@@ -197,7 +227,19 @@ func (h *Host) RewriteWorkbenchChapters(ctx context.Context, chapters []int, ins
 		if h.usage != nil {
 			h.usage.Record("writer", instruction, message)
 		}
-		version, err := h.store.ChapterVersions.Append(chapter, title, message.TextContent(), instruction, "rewrite")
+		if err := ctx.Err(); err != nil {
+			return versions, err
+		}
+		var version domain.ChapterVersion
+		if selection == nil {
+			version, err = h.store.ChapterVersions.Append(chapter, title, message.TextContent(), instruction, "rewrite")
+		} else {
+			var replacement map[string]*string
+			if err := json.Unmarshal([]byte(message.TextContent()), &replacement); err != nil || len(replacement) != 1 || replacement["replacement"] == nil {
+				return versions, fmt.Errorf("模型未返回有效的选区替换内容，请重新提交")
+			}
+			version, err = h.store.ChapterVersions.AppendSelection(*selection, title, *replacement["replacement"], instruction)
+		}
 		if err != nil {
 			return versions, err
 		}
@@ -217,6 +259,26 @@ func (h *Host) RewriteWorkbenchChapters(ctx context.Context, chapters []int, ins
 		}
 	}
 	return versions, nil
+}
+
+// Supply nearby prose for continuity without asking the writer to reproduce it.
+func chapterSelectionInput(selection domain.ChapterSelection, content string) (map[string]string, error) {
+	start, end, err := selection.ByteRange(content)
+	if err != nil {
+		return nil, err
+	}
+	before, after := start, end
+	const neighborRunes = 400
+	for range neighborRunes {
+		_, left := utf8.DecodeLastRuneInString(content[:before])
+		_, right := utf8.DecodeRuneInString(content[after:])
+		before -= left
+		after += right
+		if before == 0 && after == len(content) {
+			break
+		}
+	}
+	return map[string]string{"before": content[before:start], "text": content[start:end], "after": content[end:after]}, nil
 }
 
 func streamChapterCandidate(ctx context.Context, model agentcore.ChatModel, messages []agentcore.Message, onDelta func(string), options ...agentcore.CallOption) (agentcore.Message, error) {

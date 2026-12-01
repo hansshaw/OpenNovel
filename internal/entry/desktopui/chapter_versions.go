@@ -94,6 +94,12 @@ func (s *Server) chapterRewrites(w http.ResponseWriter, r *http.Request) {
 		Chapters    []int  `json:"chapters"`
 		Instruction string `json:"instruction"`
 		AutoApply   bool   `json:"autoApply"`
+		Selection   *struct {
+			Chapter  int    `json:"chapter"`
+			BaseHash string `json:"baseHash"`
+			Start    *int   `json:"start"`
+			End      *int   `json:"end"`
+		} `json:"selection"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -110,8 +116,26 @@ func (s *Server) chapterRewrites(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[chapter] = true
 	}
+	var selection *domain.ChapterSelection
+	if value := req.Selection; value != nil {
+		if len(req.Chapters) != 1 || value.Start == nil || value.End == nil {
+			fail(w, 400, "选区改写需要一个章节和完整的起止位置")
+			return
+		}
+		selection = &domain.ChapterSelection{Chapter: value.Chapter, BaseHash: value.BaseHash, Start: *value.Start, End: *value.End}
+		if err := selection.Validate(req.Chapters[0]); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+	}
 	s.startChapterVersionJob(w, r, req.Directory, "chapter-rewrites", true, func(ctx context.Context, rt *host.Host, _ string) (map[string]any, error) {
-		versions, err := rt.RewriteWorkbenchChapters(ctx, req.Chapters, req.Instruction, req.AutoApply)
+		var versions []domain.ChapterVersion
+		var err error
+		if selection != nil {
+			versions, err = rt.RewriteWorkbenchSelection(ctx, *selection, req.Instruction, req.AutoApply)
+		} else {
+			versions, err = rt.RewriteWorkbenchChapters(ctx, req.Chapters, req.Instruction, req.AutoApply)
+		}
 		generated, applied := []int{}, []int{}
 		for _, version := range versions {
 			generated = append(generated, version.Chapter)
@@ -160,6 +184,9 @@ func (s *Server) applyChapterVersion(w http.ResponseWriter, r *http.Request) {
 				}
 				version, err = st.ChapterVersions.Get(chapter, versionID)
 				if err != nil {
+					return err
+				}
+				if err := version.CheckSelectionBase(current.Content); err != nil {
 					return err
 				}
 				entry, err := st.Outline.GetChapterOutline(chapter)

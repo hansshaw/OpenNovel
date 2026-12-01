@@ -340,3 +340,130 @@ func TestBatchAutoApplyReportsAlreadyAppliedVersionsOnAConflictingLaterChapter(t
 		t.Fatal("external edit overwritten", text)
 	}
 }
+
+func TestSelectionRewritePreservesExactUnselectedBytesAndUsesCandidateWorkflow(t *testing.T) {
+	const source = "\ufeff门外\r\n  风😀又起。\r结尾\r\n"
+	const prefix = "\ufeff门外\r\n  风"
+	const suffix = "起。\r结尾\r\n"
+	for _, autoApply := range []bool{false, true} {
+		t.Run(fmt.Sprintf("auto=%t", autoApply), func(t *testing.T) {
+			model := &chapterCandidateModel{fn: func(messages []agentcore.Message) ([]agentcore.StreamEvent, error) {
+				var request struct {
+					Original  *string           `json:"original_content"`
+					Selection map[string]string `json:"selection"`
+				}
+				if err := json.Unmarshal([]byte(messages[1].TextContent()), &request); err != nil {
+					t.Fatal(err)
+				}
+				if request.Original != nil || request.Selection["text"] != "😀又" || request.Selection["before"] != prefix || request.Selection["after"] != suffix {
+					t.Fatalf("wrong selection or neighbors %#v", request)
+				}
+				return []agentcore.StreamEvent{candidateDone(`{"replacement":"  再\n"}`)}, nil
+			}}
+			h := chapterVersionHost(t, model)
+			if err := h.store.Drafts.SaveFinalChapter(1, source); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.store.ChapterRecords.Accept(1, domain.ChapterOriginGenerated, source, domain.ChapterFacts{Title: "一"}, domain.StyleDelta{}); err != nil {
+				t.Fatal(err)
+			}
+			selection := domain.ChapterSelection{Chapter: 1, BaseHash: domain.ChapterSourceSHA256(source), Start: 7, End: 10}
+			versions, err := h.RewriteWorkbenchSelection(t.Context(), selection, "只改选中文字", autoApply)
+			want := prefix + "  再\n" + suffix
+			if err != nil || len(versions) != 1 || versions[0].Content != want || versions[0].Kind != "selection" || versions[0].Selection == nil || *versions[0].Selection != selection || versions[0].Active != autoApply {
+				t.Fatal(versions, err)
+			}
+			current, err := h.store.Drafts.LoadChapterText(1)
+			if !autoApply {
+				if err != nil || current != source {
+					t.Fatal("changed original", current, err)
+				}
+				if _, err := h.ApplyWorkbenchChapterVersion(t.Context(), 1, versions[0].ID, domain.ChapterContentSHA256(source)); err != nil {
+					t.Fatal(err)
+				}
+				current, err = h.store.Drafts.LoadChapterText(1)
+			}
+			if err != nil || current != want || h.requireCleanChapters() == nil {
+				t.Fatal("expected adopted candidate and fact sync", current, err)
+			}
+		})
+	}
+}
+
+func TestSelectionRewriteRejectsStaleInvalidAndIncompleteResults(t *testing.T) {
+	for _, mode := range []string{"stale", "outside", "pending", "bad-json", "wrong-key", "null", "length", "drift-during", "pending-during"} {
+		t.Run(mode, func(t *testing.T) {
+			var h *Host
+			model := &chapterCandidateModel{fn: func([]agentcore.Message) ([]agentcore.StreamEvent, error) {
+				switch mode {
+				case "bad-json":
+					return []agentcore.StreamEvent{candidateDone("整章全文")}, nil
+				case "wrong-key":
+					return []agentcore.StreamEvent{candidateDone(`{"content":"改写"}`)}, nil
+				case "null":
+					return []agentcore.StreamEvent{candidateDone(`{"replacement":null}`)}, nil
+				case "length":
+					event := candidateDone(`{"replacement":"改"`)
+					event.Message.StopReason = agentcore.StopReasonLength
+					return []agentcore.StreamEvent{event}, nil
+				case "drift-during":
+					if err := h.store.Drafts.SaveFinalChapter(1, "\ufeff原稿1"); err != nil {
+						t.Fatal(err)
+					}
+				case "pending-during":
+					if err := h.store.Signals.SavePendingCommit(domain.PendingCommit{Chapter: 1, Stage: domain.CommitStageStarted}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return []agentcore.StreamEvent{candidateDone(`{"replacement":"改写"}`)}, nil
+			}}
+			h = chapterVersionHost(t, model)
+			selection := domain.ChapterSelection{Chapter: 1, BaseHash: domain.ChapterSourceSHA256("原稿1"), Start: 1, End: 2}
+			switch mode {
+			case "stale":
+				selection.BaseHash = domain.ChapterSourceSHA256("旧稿")
+			case "outside":
+				selection.End = 100
+			case "pending":
+				if err := h.store.Signals.SavePendingCommit(domain.PendingCommit{Chapter: 1, Stage: domain.CommitStageStarted}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if versions, err := h.RewriteWorkbenchSelection(t.Context(), selection, "改一段", true); err == nil || len(versions) != 0 {
+				t.Fatal(versions, err)
+			}
+			wantCalls := 1
+			if mode == "stale" || mode == "outside" || mode == "pending" {
+				wantCalls = 0
+			}
+			if model.calls != wantCalls {
+				t.Fatalf("calls %d, want %d", model.calls, wantCalls)
+			}
+			items, err := h.store.ChapterVersions.List(1, "原稿1")
+			if err != nil || len(items) > 1 || len(items) == 1 && items[0].Kind != "original" {
+				t.Fatal("published invalid selection", items, err)
+			}
+		})
+	}
+}
+
+func TestDelayedSelectionApplyRequiresOriginalRawBytes(t *testing.T) {
+	h := chapterVersionHost(t, &chapterCandidateModel{fn: func([]agentcore.Message) ([]agentcore.StreamEvent, error) {
+		return []agentcore.StreamEvent{candidateDone(`{"replacement":"新"}`)}, nil
+	}})
+	selection := domain.ChapterSelection{Chapter: 1, BaseHash: domain.ChapterSourceSHA256("原稿1"), Start: 1, End: 2}
+	versions, err := h.RewriteWorkbenchSelection(t.Context(), selection, "改一段", false)
+	if err != nil || len(versions) != 1 {
+		t.Fatal(versions, err)
+	}
+	const changed = "\ufeff原稿1"
+	if err := h.store.Drafts.SaveFinalChapter(1, changed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.ApplyWorkbenchChapterVersion(t.Context(), 1, versions[0].ID, domain.ChapterContentSHA256(changed)); err == nil {
+		t.Fatal("stale candidate applied after reload")
+	}
+	if got, err := h.store.Drafts.LoadChapterText(1); err != nil || got != changed {
+		t.Fatal("overwrote author's changes", got, err)
+	}
+}

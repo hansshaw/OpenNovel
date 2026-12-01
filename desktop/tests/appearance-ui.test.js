@@ -19,7 +19,7 @@ function deferred() {
 function harness({ cached, saved, restore, persist, reduced = false, storageFails = false } = {}) {
   const values = new Map(cached === undefined ? [] : [[cacheKey, cached]]);
   const writes = [], nodes = new Map(), documentEvents = new Map(), mediaEvents = new Map();
-  const root = { dataset: {} }, meta = { content: "dark" };
+  const root = { dataset: {} }, meta = { content: "dark" }, chrome = { content: "" };
   let mounted = false, focused = null;
   const element = (id) => {
     if (!nodes.has(id)) nodes.set(id, {
@@ -30,7 +30,7 @@ function harness({ cached, saved, restore, persist, reduced = false, storageFail
     });
     return nodes.get(id);
   };
-  const radios = ["original", "ink", "fresh", "romance", "genshin", "starry", "aurora", "silk"].map((theme) => {
+  const radios = ["original", "folio", "nocturne", "ink", "fresh", "romance", "genshin", "starry", "aurora", "silk"].map((theme) => {
     const radio = element(`theme-${theme}`); radio.value = theme; radio.checked = theme === "original"; return radio;
   });
   const media = { matches: reduced, addEventListener: (name, callback) => mediaEvents.set(name, callback) };
@@ -40,13 +40,14 @@ function harness({ cached, saved, restore, persist, reduced = false, storageFail
   };
   const document = {
     documentElement: root, hidden: false,
-    querySelector: () => meta,
+    querySelector: (selector) => selector.includes("theme-color") ? chrome : meta,
     querySelectorAll: () => mounted ? radios : [],
     getElementById: (id) => mounted ? element(id) : null,
     addEventListener: (name, callback) => documentEvents.set(name, callback),
   };
   const window = {
     matchMedia: () => media, ainovelDesktop: desktop,
+    getComputedStyle: () => ({ getPropertyValue: () => ({ folio: "#eee8dc", nocturne: "#192020" })[root.dataset.theme] || "#0b0f14" }),
     localStorage: {
       getItem: (key) => { if (storageFails) throw new Error("storage denied"); return values.get(key) ?? null; },
       setItem: (key, value) => { if (storageFails) throw new Error("storage denied"); values.set(key, value); },
@@ -54,7 +55,7 @@ function harness({ cached, saved, restore, persist, reduced = false, storageFail
   };
   vm.runInNewContext(source, { window, document, console });
   return {
-    root, meta, writes, element, radios, values,
+    root, meta, chrome, writes, element, radios, values,
     mount() { mounted = true; documentEvents.get("DOMContentLoaded")(); },
     choose(theme) { for (const radio of radios) radio.checked = radio.value === theme; element(`theme-${theme}`).listeners.get("change")(); },
     motion(checked) { const toggle = element("appearance-motion"); toggle.checked = checked; toggle.listeners.get("change")({ target: toggle }); },
@@ -205,5 +206,24 @@ test("choosing a dynamic skin enables motion, while a saved pause survives resto
     assert.deepEqual(JSON.parse(restored.values.get(cacheKey)), { theme, motion: true });
     restored.reduce(false);
     assert.equal(restored.root.dataset.motion, "on");
+  }
+});
+
+test("folio and nocturne use static surfaces, update the browser chrome and restore on startup", async () => {
+  for (const [theme, scheme, canvas] of [["folio", "light", "#eee8dc"], ["nocturne", "dark", "#192020"]]) {
+    const h = harness({ saved: { theme: "starry", motion: true } });
+    h.mount(); await flush();
+    h.choose(theme); await flush();
+    assert.equal(h.root.dataset.theme, theme);
+    assert.equal(h.root.dataset.motion, "off");
+    assert.equal(h.root.dataset.dynamicSkin, "false");
+    assert.equal(h.element("appearance-motion").disabled, true);
+    assert.equal(h.meta.content, scheme);
+    assert.equal(h.chrome.content, canvas);
+    assert.deepEqual(h.writes, [{ theme, motion: false }]);
+    const restored = harness({ saved: h.writes[0] });
+    restored.mount(); await flush();
+    assert.equal(restored.root.dataset.theme, theme);
+    assert.equal(restored.element(`theme-${theme}`).checked, true);
   }
 });

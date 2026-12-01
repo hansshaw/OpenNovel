@@ -1,7 +1,9 @@
 /* Appearance is independent of project state and never reloads the workbench. */
 (() => {
   "use strict";
-  const names = { original: "原始静态", ink: "水墨 · 远山", fresh: "清爽 · 晨间", romance: "暧昧 · 微醺", genshin: "原神风 · 星旅", starry: "星空 · 深空", aurora: "极光 · 夜幕", silk: "流光 · 丝绸" };
+  const names = { original: "原始静态", folio: "纸间 · 编务", nocturne: "夜读 · 工作室", ink: "水墨 · 远山", fresh: "清爽 · 晨间", romance: "暧昧 · 微醺", genshin: "原神风 · 星旅", starry: "星空 · 深空", aurora: "极光 · 夜幕", silk: "流光 · 丝绸" };
+  const staticThemes = new Set(["original", "folio", "nocturne"]);
+  const lightThemes = new Set(["folio", "ink", "fresh", "genshin"]);
   const dynamicThemes = new Set(["starry", "aurora", "silk"]);
   const cacheKey = "ainovel.appearance.v1";
   const root = document.documentElement;
@@ -15,7 +17,7 @@
 
   function normalize(value) {
     const theme = value && Object.hasOwn(names, value.theme) ? value.theme : "original";
-    return { theme, motion: theme !== "original" && value?.motion === true };
+    return { theme, motion: !staticThemes.has(theme) && value?.motion === true };
   }
 
   function cache() {
@@ -30,20 +32,23 @@
     root.dataset.dynamicSkin = dynamicThemes.has(settings.theme) ? "true" : "false";
     window.NovelDynamicBackground?.sync();
     const meta = document.querySelector('meta[name="color-scheme"]');
-    if (meta) meta.content = ["ink", "fresh", "genshin"].includes(settings.theme) ? "light" : "dark";
+    if (meta) meta.content = lightThemes.has(settings.theme) ? "light" : "dark";
+    const chrome = document.querySelector('meta[name="theme-color"]');
+    const canvas = window.getComputedStyle?.(root).getPropertyValue("--canvas").trim();
+    if (chrome && canvas) chrome.content = canvas;
     const label = document.getElementById("appearance-label");
     if (!label) return;
     label.textContent = names[settings.theme];
     for (const radio of document.querySelectorAll('input[name="appearance-theme"]')) radio.checked = radio.value === settings.theme;
     const toggle = document.getElementById("appearance-motion");
     toggle.checked = settings.motion;
-    toggle.disabled = settings.theme === "original" || reducedMotion.matches;
+    toggle.disabled = staticThemes.has(settings.theme) || reducedMotion.matches;
     document.getElementById("appearance-motion-help").textContent = reducedMotion.matches
       ? "已遵循系统的“减少动态效果”设置，所有流光保持静止。"
-      : settings.theme === "original" ? "原始界面保持静态。选择其他皮肤后可开启流光。"
+      : staticThemes.has(settings.theme) ? "此皮肤使用静态界面。"
         : dynamicThemes.has(settings.theme)
           ? "星光、光幕与褶影缓缓流动。关闭后保留静态风景，正文始终清晰。"
-          : "轻缓的光沿边缘流转，让创作空间呼吸。";
+          : "在页眉和总览边缘显示缓慢移动的光效。";
     document.getElementById("appearance-status").textContent = status;
     measureHeaders();
   }

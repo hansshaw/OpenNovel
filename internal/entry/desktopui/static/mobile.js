@@ -80,7 +80,7 @@
   function handleBack() {
     const dialogs = [...document.querySelectorAll("dialog[open]")];
     if (dialogs.length) {
-      const dialog = dialogs.at(-1);
+      const dialog = document.activeElement?.closest?.("dialog[open]") || dialogs.at(-1);
       if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
       return true;
     }
@@ -90,6 +90,11 @@
       return true;
     }
     if (menuOpen) { setMenu(false); return true; }
+    if (mobile && view === "chapters" && $("chapter-workspace").dataset.mobileRegion !== "directory") {
+      showChapterRegion("directory");
+      $("chapter-jump-directory").focus({ preventScroll: true });
+      return true;
+    }
     if (view !== "projects") {
       document.querySelector('.nav-item[data-view="projects"]').click();
       return true;
@@ -139,6 +144,14 @@
     };
   }
   window.ainovelMobile = { isMobile: () => mobile, onViewChange, showChapterRegion, handleBack, registerReader, setReaderImmersive };
+  if (typeof window.ainovelAndroid?.setSystemBarColors === "function") {
+    const syncSystemBars = () => {
+      const palette = getComputedStyle(root);
+      window.ainovelAndroid.setSystemBarColors(palette.getPropertyValue("--canvas").trim(), palette.getPropertyValue("--sidebar").trim());
+    };
+    new MutationObserver(syncSystemBars).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    syncSystemBars();
+  }
   showChapterRegion("directory");
   syncLayout();
 })();
