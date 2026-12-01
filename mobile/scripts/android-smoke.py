@@ -252,7 +252,7 @@ def main():
         device.type("new-project-name", project)
         device.shell("input", "keyevent", "4")
         device.tap(resource="confirm-create-project")
-        device.find(resource="manual-add-chapter")
+        device.find(resource="manual-add-chapter", scroll=True)
         device.record("Created a manual novel without model credentials")
 
         device.tap(resource="manual-add-chapter")
@@ -269,7 +269,12 @@ def main():
         device.record("Created a chapter and saved its text through the phone UI")
 
         device.shell("input", "keyevent", "4")
-        device.find(resource="manual-add-chapter")
+        device.find(text="分卷目录")
+        device.find(contains="第 1 章 · " + chapter)
+        device.tap(resource="manual-add-chapter")
+        device.find(resource="confirm-manual-chapter")
+        device.tap(text="取消")
+        device.record("Back restored the chapter directory and its accessible add-chapter action")
         device.shell("input", "keyevent", "4")
         device.filter_project(project)
         for format_ in ("TXT", "EPUB"):

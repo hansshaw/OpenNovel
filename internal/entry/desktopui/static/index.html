@@ -336,13 +336,14 @@
             </div>
             <div class="chapter-workspace-shell">
               <div class="chapter-workspace" id="chapter-workspace" tabindex="0" role="region" aria-label="章节整体工作区，可独立滚动">
-                <nav class="chapter-workspace-toolbar" id="chapter-workspace-toolbar" aria-label="章节工作区定位"><span>独立滚动工作区</span><div class="button-row"><button class="primary-button hidden" id="manual-add-chapter" type="button">＋ 新建章节</button><button class="text-button" id="chapter-jump-directory" type="button">目录</button><button class="text-button" id="chapter-jump-reader" type="button">正文</button><button class="text-button" id="chapter-jump-editor" type="button">编辑</button><button class="secondary-button" id="chapter-jump-feedback" type="button">章节指令 ↓</button></div></nav>
+                <nav class="chapter-workspace-toolbar" id="chapter-workspace-toolbar" aria-label="章节工作区定位"><span>独立滚动工作区</span><div class="button-row"><button class="text-button" id="chapter-jump-directory" type="button">目录</button><button class="text-button" id="chapter-jump-reader" type="button">正文</button><button class="text-button" id="chapter-jump-editor" type="button">编辑</button><button class="secondary-button" id="chapter-jump-feedback" type="button">章节指令 ↓</button></div></nav>
                 <div class="reader-layout chapter-workspace-grid">
               <aside class="panel chapter-sidebar" id="chapter-directory" aria-label="章节目录">
                 <div class="chapter-directory-tools" id="chapter-directory-tools">
                 <div class="panel-heading"><div><span class="kicker">CHAPTERS</span><h3>分卷目录</h3></div><span class="soft-badge" id="chapter-count" role="status">0 卷 · 0 章</span></div>
                 <div class="chapter-progress-label" id="chapter-progress">已完成 0 / 0 章</div>
                 <div class="chapter-progress-track" aria-hidden="true"><span id="chapter-progress-bar"></span></div>
+                <button class="primary-button hidden" id="manual-add-chapter" type="button">＋ 新建章节</button>
                 <div class="chapter-tools"><input id="chapter-search" type="search" aria-label="搜索章号、章名、卷、故事弧、事件、场景或伏笔" placeholder="搜索章号、章名或情节" /><select id="chapter-filter" aria-label="筛选章节状态"><option value="all">全部章节</option><option value="planned">待写章节</option><option value="written">已有正文</option></select></div>
                 <div class="button-row chapter-selection-tools"><button class="text-button" id="select-rewrite-chapters" type="button" title="加入匹配的已完成章节，最多共选 100 章">勾选筛选结果</button><button class="text-button" id="clear-rewrite-chapters" type="button">清空勾选</button></div>
                 </div>

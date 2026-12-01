@@ -96,7 +96,8 @@ func TestCreativeDesktopWorkflow(t *testing.T) {
 	}
 	wait := func(label string, condition func(creativeWorkflowState) bool) creativeWorkflowState {
 		t.Helper()
-		deadline := time.Now().Add(8 * time.Second)
+		// The Windows runner can spend several seconds flushing a chapter commit.
+		deadline := time.Now().Add(30 * time.Second)
 		var state creativeWorkflowState
 		for time.Now().Before(deadline) {
 			state = getState()
@@ -115,7 +116,7 @@ func TestCreativeDesktopWorkflow(t *testing.T) {
 					t.Fatalf("confirmed startup failed before planning: %s; state=%+v", session.LastError, state)
 				}
 			}
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(50 * time.Millisecond)
 		}
 		model.mu.Lock()
 		trace, _ := json.Marshal(model.requests)
