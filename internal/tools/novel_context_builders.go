@@ -411,8 +411,78 @@ func (t *ContextTool) prepareChapterContext(chapter int, envelope *chapterContex
 	if len(state.storyThreads) > 0 && len(state.storyThreads) < storyThreadRecallMinSelected {
 		state.storyThreads = nil
 	}
+	t.buildForeshadowSetupQuotes(envelope.Working, state, reads)
 
 	return state
+}
+
+type foreshadowSetupQuote struct {
+	ID        string `json:"id"`
+	Chapter   int    `json:"chapter"`
+	Quote     string `json:"quote"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+func (t *ContextTool) buildForeshadowSetupQuotes(working map[string]any, state contextBuildState, reads *contextReads) {
+	if state.currentEntry == nil && state.chapterPlan == nil {
+		return
+	}
+	var payoffs []string
+	if state.currentEntry != nil {
+		payoffs = append(payoffs, state.currentEntry.Payoffs...)
+	}
+	if state.chapterPlan != nil {
+		payoffs = append(payoffs, state.chapterPlan.Contract.PayoffPoints...)
+	}
+	var exact, related, other []domain.ForeshadowEntry
+	selected := make(map[string]bool)
+	for _, thread := range state.storyThreads {
+		selected[thread.Key] = true
+	}
+	for _, clue := range state.foreshadow {
+		if clue.PlantedAt <= 0 || clue.PlantedAt >= state.chapter || clue.ID == "" {
+			continue
+		}
+		if slices.Contains(payoffs, clue.ID) {
+			exact = append(exact, clue)
+		} else if matchesRecallTerms(clue.ID+" "+clue.Description, payoffs) {
+			related = append(related, clue)
+		} else if selected[clue.ID] || strings.Contains(state.focusText, clue.ID) {
+			other = append(other, clue)
+		}
+	}
+	var quotes []foreshadowSetupQuote
+	byChapter := make(map[int][]domain.ForeshadowEvidence)
+	for _, clue := range slices.Concat(exact, related, other) {
+		rows, loaded := byChapter[clue.PlantedAt]
+		if !loaded {
+			if len(byChapter) >= 8 { // Bound disk reads even for old manuscripts without sources.
+				continue
+			}
+			var err error
+			rows, err = t.store.ChapterForeshadowEvidence(clue.PlantedAt)
+			reads.warn("foreshadow_setup_quotes", err)
+			byChapter[clue.PlantedAt] = rows
+		}
+		for _, row := range rows {
+			if row.ID != clue.ID || row.Action != "plant" || row.Source.Status != "verified" {
+				continue
+			}
+			runes := []rune(row.Source.Quote)
+			const quoteLimit = 200
+			quotes = append(quotes, foreshadowSetupQuote{
+				ID: row.ID, Chapter: clue.PlantedAt,
+				Quote: string(runes[:min(quoteLimit, len(runes))]), Truncated: len(runes) > quoteLimit,
+			})
+			break
+		}
+		if len(quotes) >= 5 {
+			break
+		}
+	}
+	if len(quotes) > 0 {
+		working["foreshadow_setup_quotes"] = quotes
+	}
 }
 
 func (t *ContextTool) buildChapterContext(result map[string]any, state contextBuildState, reads *contextReads) {

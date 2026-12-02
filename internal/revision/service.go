@@ -76,6 +76,9 @@ func (s *Service) Sync(ctx context.Context) (*Result, error) {
 		if err != nil {
 			return nil, err
 		}
+		analysis.Facts.ForeshadowUpdates = store.BindForeshadowQuotes(
+			analysis.Facts.ForeshadowUpdates, previous.Facts.ForeshadowUpdates, change.CurrentSHA256,
+		)
 		now := time.Now()
 		record := domain.ChapterRecord{
 			Version: domain.ChapterRecordVersion, Chapter: change.Chapter, Revision: previous.Revision + 1,

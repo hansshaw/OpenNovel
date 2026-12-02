@@ -7,23 +7,44 @@ const path = require("node:path");
 const test = require("node:test");
 const { registerExportIPC } = require("../export-files");
 
-function harness(t, { canceled = false, isSmokeTest = false } = {}) {
+function harness(t, { canceled = false, isSmokeTest = false, fetchBackend } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ainovel-export-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const mainFrame = { url: "http://127.0.0.1:12345/" };
   const webContents = { mainFrame, isDestroyed: () => false };
   const window = { webContents }, dialogs = [];
-  let handler;
+  const handlers = new Map();
   registerExportIPC({
-    ipcMain: { handle: (_name, value) => { handler = value; } },
+    ipcMain: { handle: (name, value) => { handlers.set(name, value); } }, fetchBackend,
     getWindow: () => window, getBaseURL: () => mainFrame.url, getDocumentsPath: () => root, isSmokeTest,
     dialog: { showSaveDialog: async (owner, options) => {
       assert.equal(owner, window); dialogs.push(options);
       return { canceled, filePath: options.defaultPath };
     } },
   });
-  return { root, dialogs, call: (payload, event = { sender: webContents, senderFrame: mainFrame }) => handler(event, payload) };
+  const trusted = { sender: webContents, senderFrame: mainFrame };
+  return { root, dialogs, call: (payload, event = trusted) => handlers.get("desktop:save-export")(event, payload),
+    bundle: (payload, event = trusted) => handlers.get("desktop:save-project-bundle")(event, payload) };
 }
+
+test("project bundles stream from the authenticated export endpoint and preserve an existing file on failure", async t => {
+  let interrupted = false;
+  const project = { directory: "/books/甲 & 乙", filename: "OpenNovel-甲.ainovel" };
+  const h = harness(t, { fetchBackend: async (url, options) => {
+    assert.equal(url.pathname, "/api/workspaces/transfer/export");
+    assert.equal(url.searchParams.get("directory"), project.directory);
+    assert.equal(options.redirect, "error");
+    if (!interrupted) return new Response(new Uint8Array([0, 127, 255]));
+    return new Response(new ReadableStream({ pull(controller) { controller.error(new Error("interrupted")); } }));
+  } });
+  await assert.rejects(h.bundle(project, {}), /不可信/);
+  const saved = await h.bundle(project);
+  assert.deepEqual([...fs.readFileSync(saved.path)], [0, 127, 255]);
+  interrupted = true;
+  await assert.rejects(h.bundle(project), /interrupted/);
+  assert.deepEqual([...fs.readFileSync(saved.path)], [0, 127, 255]);
+  assert.deepEqual(fs.readdirSync(h.root), [project.filename]);
+});
 
 test("chapter image, audio and video downloads save their exact bytes with matching file filters", async t => {
   const h = harness(t);

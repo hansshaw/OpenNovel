@@ -45,7 +45,7 @@ func TestWriterContextAndSelfReviewRewindToOpeningOfRequestedChapter(t *testing.
 	}
 	record(1, "他把账册压进箱底。", domain.ChapterFacts{
 		Characters: []string{"老周"}, CastIntros: []domain.CastIntro{{Name: "老周", BriefRole: "码头账房"}},
-		ForeshadowUpdates:   []domain.ForeshadowUpdate{{ID: "ledger", Action: "plant", Description: "旧账册"}},
+		ForeshadowUpdates:   []domain.ForeshadowUpdate{{ID: "ledger", Action: "plant", Description: "旧账册", Quote: "账册压进箱底"}},
 		RelationshipChanges: relationship("合作"),
 	})
 	var recent []string
@@ -56,7 +56,7 @@ func TestWriterContextAndSelfReviewRewindToOpeningOfRequestedChapter(t *testing.
 		Characters: recent, ForeshadowUpdates: []domain.ForeshadowUpdate{{ID: "ledger", Action: "advance"}},
 	})
 	record(3, "两人当场决裂。", domain.ChapterFacts{
-		RelationshipChanges: relationship("决裂"), ForeshadowUpdates: []domain.ForeshadowUpdate{{ID: "ledger", Action: "resolve"}},
+		RelationshipChanges: relationship("决裂"), ForeshadowUpdates: []domain.ForeshadowUpdate{{ID: "ledger", Action: "resolve", Quote: "当场决裂"}},
 	})
 	record(4, "船上的孩子收好了钥匙。", domain.ChapterFacts{Characters: []string{"未来访客"}})
 	check(st.Drafts.SaveChapterPlan(domain.ChapterPlan{
@@ -80,6 +80,7 @@ func TestWriterContextAndSelfReviewRewindToOpeningOfRequestedChapter(t *testing.
 	var payload struct {
 		Working struct {
 			Sources   map[string][]int       `json:"payoff_setup_chapters"`
+			Quotes    []foreshadowSetupQuote `json:"foreshadow_setup_quotes"`
 			Timeline  []domain.TimelineEvent `json:"timeline"`
 			Volumes   []domain.VolumeSummary `json:"volume_summaries"`
 			Arcs      []domain.ArcSummary    `json:"arc_summaries"`
@@ -107,6 +108,9 @@ func TestWriterContextAndSelfReviewRewindToOpeningOfRequestedChapter(t *testing.
 	}
 	check(json.Unmarshal(raw, &payload))
 	w, e := payload.Working, payload.Episodic
+	if len(w.Quotes) != 1 || w.Quotes[0] != (foreshadowSetupQuote{ID: "ledger", Chapter: 1, Quote: "账册压进箱底"}) {
+		t.Fatalf("rewriting chapter 3 must expose only the verified earlier setup: %+v", w.Quotes)
+	}
 	if !slices.Equal(w.Sources["旧账册"], []int{1}) || len(w.Timeline) != 1 || w.Timeline[0].Chapter != 2 || len(w.Checkpoint.Hooks) != 2 {
 		t.Fatalf("wrong opening chapter or plan references: %+v", w)
 	}
@@ -134,5 +138,60 @@ func TestWriterContextAndSelfReviewRewindToOpeningOfRequestedChapter(t *testing.
 	check(json.Unmarshal(raw, &review))
 	if !slices.Equal(review.Sources["旧账册"], w.Sources["旧账册"]) || review.Plan.Chapter != 3 || !slices.Equal(review.Foreshadow, e.Foreshadow) || !slices.Equal(review.Relationships, e.Relationships) {
 		t.Fatalf("writer and self-review disagree: %+v", review)
+	}
+}
+
+func TestSetupQuotesPrioritizeExactPayoffBeforeBothBudgets(t *testing.T) {
+	st := store.NewStore(t.TempDir())
+	if err := st.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Outline.SaveOutline([]domain.OutlineEntry{{Chapter: 10, Title: "揭晓", Payoffs: []string{"F1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	var ledger []domain.ForeshadowEntry
+	fullQuote := strings.Repeat("🌙月", 103)
+	for ch := 1; ch <= 9; ch++ {
+		id := fmt.Sprintf("F%d", ch+9)
+		quote := "相似线索旁的原句。"
+		if ch <= 3 { // Together with the next five matches these exhaust eight chapter reads.
+			quote = ""
+		}
+		if ch == 9 {
+			id, quote = "F1", fullQuote
+		}
+		text := "章首。" + quote
+		action := domain.ForeshadowUpdate{ID: id, Action: "plant", Description: "城门的记号", Quote: quote}
+		facts := domain.ChapterFacts{ForeshadowUpdates: []domain.ForeshadowUpdate{action}}
+		if _, err := st.ChapterRecords.Accept(ch, domain.ChapterOriginGenerated, text, facts, domain.StyleDelta{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Drafts.SaveFinalChapter(ch, text); err != nil {
+			t.Fatal(err)
+		}
+		ledger = append(ledger, domain.ForeshadowEntry{ID: id, Status: "planted", Description: action.Description, PlantedAt: ch})
+	}
+	if err := st.World.SaveForeshadowLedger(ledger); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := newTestContextTool(st, References{}, "default").Execute(context.Background(), json.RawMessage(`{"chapter":10}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Working struct {
+			Quotes []foreshadowSetupQuote `json:"foreshadow_setup_quotes"`
+		} `json:"working_memory"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	quotes := result.Working.Quotes
+	if len(quotes) != 5 || quotes[0].ID != "F1" || quotes[0].Chapter != 9 ||
+		!quotes[0].Truncated || quotes[0].Quote != strings.Repeat("🌙月", 100) {
+		t.Fatalf("exact payoff must lead, with its literal excerpt marked: %+v", quotes)
+	}
+	if quotes[1].Truncated || quotes[1].Quote != "相似线索旁的原句。" {
+		t.Fatalf("short setup was truncated: %+v", quotes[1])
 	}
 }

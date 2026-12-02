@@ -3,6 +3,7 @@ package desktopui
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -10,6 +11,72 @@ import (
 	"github.com/hansshaw/OpenNovel/internal/store"
 	"github.com/hansshaw/OpenNovel/internal/tools"
 )
+
+func TestForeshadowSourcesJoinOnlyTheSelectedClueAndRecheckBothChapters(t *testing.T) {
+	server := newTestServer(t, true)
+	st := store.NewStore(server.dir)
+	const id, plant, payoff = "印记&旧信", "红蜡上有半个月牙。", "她认出了那半个月牙。"
+	entry := domain.ForeshadowEntry{ID: id, PlantedAt: 3, ResolvedAt: 21, Status: "resolved"}
+	legacy := domain.ForeshadowEntry{ID: "渡船", PlantedAt: 4, Status: "planted"}
+	if err := st.World.SaveForeshadowLedger([]domain.ForeshadowEntry{entry, legacy}); err != nil {
+		t.Fatal(err)
+	}
+	accept := func(chapter int, action, quote string) {
+		t.Helper()
+		content := "📮\r\n" + quote
+		facts := domain.ChapterFacts{ForeshadowUpdates: []domain.ForeshadowUpdate{
+			{ID: "另一条线", Action: action, Quote: quote}, {ID: id, Action: action, Quote: quote},
+		}}
+		if err := st.Drafts.SaveFinalChapter(chapter, content); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.ChapterRecords.Accept(chapter, domain.ChapterOriginGenerated, content, facts, domain.StyleDelta{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accept(3, "plant", plant)
+	accept(21, "resolve", payoff)
+	path := "/api/audit/foreshadow?directory=" + url.QueryEscape(server.dir) + "&id="
+	get := func(clue string) []domain.ForeshadowEvidence {
+		t.Helper()
+		w := request(server, "GET", path+url.QueryEscape(clue), "")
+		var result struct {
+			Directory string
+			Entry     domain.ForeshadowEntry
+			Evidence  []domain.ForeshadowEvidence
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Directory != server.dir || result.Entry.ID != clue {
+			t.Fatalf("unexpected response %d: %s", w.Code, w.Body)
+		}
+		return result.Evidence
+	}
+	rows := get(id)
+	if len(rows) != 2 || rows[0].ID != id || rows[1].ID != id || rows[0].Action != "plant" || rows[1].Action != "resolve" ||
+		rows[0].Source.Quote != plant || rows[1].Source.Quote != payoff || rows[0].Source.Chapter != 3 || rows[1].Source.Chapter != 21 {
+		t.Fatalf("wrong pair: %+v", rows)
+	}
+	for _, row := range rows {
+		if row.Source.Status != "verified" || row.Source.Start == nil || *row.Source.Start != 3 {
+			t.Fatalf("expected UTF-16 anchor: %+v", row.Source)
+		}
+	}
+	if err := st.Drafts.SaveFinalChapter(3, "这次信封上没有印记。"); err != nil {
+		t.Fatal(err)
+	}
+	rows = get(id)
+	if rows[0].Source.Status != "stale" || rows[0].Source.Start != nil || rows[1].Source.Status != "verified" {
+		t.Fatalf("stale plant affected the wrong source: %+v", rows)
+	}
+	if old := get(legacy.ID); len(old) != 1 || old[0].Source.Status != "missing" || old[0].Source.Chapter != 4 {
+		t.Fatalf("lost legacy chapter reference: %+v", old)
+	}
+	if w := request(server, "GET", path+"unknown", ""); w.Code != 404 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if w := request(server, "GET", "/api/audit/foreshadow?directory=other&id=old", ""); w.Code != 409 {
+		t.Fatal(w.Code, w.Body)
+	}
+}
 
 func TestReviewSourceBindsExactAcceptedTextAndDetectsStaleVersion(t *testing.T) {
 	server := newTestServer(t, true)

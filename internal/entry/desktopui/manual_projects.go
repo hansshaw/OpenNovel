@@ -195,9 +195,14 @@ func manualFilesTransaction(directory string, paths []string, write func() error
 	return nil
 }
 
+type manualChapterVersion struct {
+	activateID string
+	mergeNote  string
+}
+
 // writeManualChapter updates plain manuscripts without inventing an AI facts
 // baseline or making an AI planning approval. A nil content preserves the body.
-func writeManualChapter(st *store.Store, chapter int, entry domain.OutlineEntry, content *string, create bool, activateVersion ...string) error {
+func writeManualChapter(st *store.Store, chapter int, entry domain.OutlineEntry, content *string, create bool, version manualChapterVersion) error {
 	project, err := readProject(st.Dir())
 	if err != nil {
 		return err
@@ -267,17 +272,21 @@ func writeManualChapter(st *store.Store, chapter int, entry domain.OutlineEntry,
 	updateManualProgress(progress, chapter, len(entries), body)
 	paths := []string{"outline.json", "outline.md", "meta/progress.json", "meta/web-project.json", fmt.Sprintf("chapters/%02d.md", chapter), fmt.Sprintf("meta/chapter_versions/%06d.json", chapter)}
 	return manualFilesTransaction(st.Dir(), paths, func() error {
-		if strings.TrimSpace(previous) != "" {
+		if strings.TrimSpace(previous) != "" || version.mergeNote != "" {
 			if _, err := st.ChapterVersions.EnsureCurrent(chapter, entry.Title, previous); err != nil {
 				return err
 			}
 		}
-		if len(activateVersion) > 0 {
-			if err := st.ChapterVersions.Activate(chapter, activateVersion[0]); err != nil {
+		if version.activateID != "" {
+			if err := st.ChapterVersions.Activate(chapter, version.activateID); err != nil {
 				return err
 			}
-		} else if content != nil && body != previous && strings.TrimSpace(body) != "" {
-			version, err := st.ChapterVersions.Append(chapter, entry.Title, body, "", "manual")
+		} else if content != nil && body != previous && (strings.TrimSpace(body) != "" || version.mergeNote != "") {
+			kind := "manual"
+			if version.mergeNote != "" {
+				kind = "merge"
+			}
+			version, err := st.ChapterVersions.Append(chapter, entry.Title, body, version.mergeNote, kind)
 			if err != nil {
 				return err
 			}
@@ -356,7 +365,7 @@ func (s *Server) createManualChapter(w http.ResponseWriter, r *http.Request) {
 			chapter = max(chapter, entry.Chapter+1)
 		}
 		entry := domain.OutlineEntry{Title: req.Title, Scenes: []string{}}
-		if err := writeManualChapter(st, chapter, entry, &req.Content, true); err != nil {
+		if err := writeManualChapter(st, chapter, entry, &req.Content, true, manualChapterVersion{}); err != nil {
 			return err
 		}
 		after, err = readChapterEdit(st, chapter)

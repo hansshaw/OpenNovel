@@ -673,6 +673,10 @@ func TestCommitChapterRewriteRecoveryUsesFrozenDraft(t *testing.T) {
 
 	persistedArgs, err := json.Marshal(map[string]any{
 		"chapter": 2, "title": "冻结标题", "summary": "冻结摘要", "characters": []string{"主角"}, "key_events": []string{"冻结事件"},
+		"foreshadow_updates": []map[string]any{
+			{"id": "frozen", "action": "plant", "description": "冻结线索", "quote": "已经完成的重写"},
+			{"id": "legacy", "action": "plant", "description": "旧数据没有引文"},
+		},
 	})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
@@ -688,7 +692,7 @@ func TestCommitChapterRewriteRecoveryUsesFrozenDraft(t *testing.T) {
 	}
 
 	tool := newTestCommitChapterTool(s)
-	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"chapter":2,"summary":"新参数不得采用"}`)); err != nil {
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"chapter":2,"summary":"新参数不得采用","foreshadow_updates":[{"quote":"错误正文"},{"quote":"第二章"}]}`)); err != nil {
 		t.Fatalf("Execute recovery: %v", err)
 	}
 	final, err := s.Drafts.LoadChapterText(2)
@@ -697,6 +701,10 @@ func TestCommitChapterRewriteRecoveryUsesFrozenDraft(t *testing.T) {
 	}
 	if final != "第二章已经完成的重写正文" {
 		t.Fatalf("rewrite recovery used overwritten draft: %q", final)
+	}
+	evidence, err := s.ChapterForeshadowEvidence(2)
+	if err != nil || len(evidence) != 2 || evidence[0].Source.Status != "verified" || evidence[1].Source.Status != "missing" {
+		t.Fatalf("replayed evidence must come from the frozen payload and draft: %+v, %v", evidence, err)
 	}
 	summary, err := s.Summaries.LoadSummary(2)
 	if err != nil {

@@ -2592,6 +2592,10 @@ p.empty-state {
 .chapter-compare-panels h3 { margin: 0 0 10px; color: var(--ink-soft); font-size: 14px; }
 .chapter-compare-panels section div { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--reader-font-size); line-height: 1.8; }
 .chapter-compare-panels.selection-comparison section div { white-space: break-spaces; }
+#chapter-merge-controls, #start-chapter-merge { margin-top: 12px; }
+#chapter-merge-controls label { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+#chapter-merge-controls input { width: auto; }
+#chapter-merge-content { max-height: 32dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 @media (max-width: 640px) {
   .chapter-compare-panels { grid-template-columns: minmax(0, 1fr); }
 }
@@ -2838,6 +2842,8 @@ p.empty-state {
 .review-notes-panel > summary, .audit-disclosure > summary { cursor: pointer; color: var(--ink-soft); font-weight: 600; }
 .review-notes-panel > summary span { margin-inline-start: 4px; color: var(--accent); }
 .review-issue-list { display: grid; gap: 10px; margin-top: 12px; }
+.clue-sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 10px; margin-top: 12px; }
+#audit-clue { max-width: 100%; }
 .review-issue { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--canvas-soft); overflow-wrap: anywhere; }
 .review-issue-heading { margin-bottom: 6px; }
 .issue-severity { color: var(--ink-soft); font-weight: 600; }

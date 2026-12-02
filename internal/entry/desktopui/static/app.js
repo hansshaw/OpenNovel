@@ -201,9 +201,9 @@
     }
     if (normalizeResponse) payload = normalize(payload);
     if (!response.ok) {
-      throw new Error(
-        (payload && payload.error) || `请求失败（HTTP ${response.status}）`,
-      );
+      const error = new Error((payload && payload.error) || `请求失败（HTTP ${response.status}）`);
+      error.status = response.status;
+      throw error;
     }
     return payload;
   }
@@ -799,6 +799,7 @@
       control.title = currentExportBusy ? "请先暂停并等待此项目操作结束后导出" : hasCurrentExport ? `导出已完成章节的 ${format.toUpperCase()}` : "尚无已完成章节";
     }
     $("#create-project").disabled = projectNavigationBusy;
+    $("#import-project-bundle").disabled = projectNavigationBusy;
     $("#empty-create-project").disabled = projectNavigationBusy;
     $("#empty-import-project").disabled = projectNavigationBusy;
     $("#manual-add-chapter").classList.toggle("hidden", data.project?.mode !== "manual");
@@ -980,6 +981,12 @@
     exportTxt.title = exportBusy ? "请先暂停并等待此项目操作结束后导出" : exportable ? "导出已完成章节的 TXT" : "尚无已完成章节";
     exportEpub.title = exportBusy ? "请先暂停并等待此项目操作结束后导出" : exportable ? "导出已完成章节的 EPUB" : "尚无已完成章节";
     actions.append(exportTxt, exportEpub);
+    const bundle = button("导出迁移包", "text-button", () => openProjectTransfer(project));
+    bundle.dataset.projectAction = "export-bundle";
+    bundle.dataset.persistentDisabled = String(exportBusy);
+    bundle.disabled = exportBusy;
+    bundle.title = exportBusy ? "请先暂停并等待此项目操作结束后导出" : "导出作品、章节历史、书签和媒体";
+    actions.append(bundle);
     const copy = button("创建副本", "secondary-button", () => openCopyDialog(project));
     copy.dataset.projectAction = "copy";
     copy.dataset.persistentDisabled = String(projectBusy);
@@ -1075,6 +1082,58 @@
       toast(error.message, "error");
     } finally {
       setBusy("archive", false);
+    }
+  }
+
+  let transferSource = null;
+  function openProjectTransfer(project) {
+    transferSource = project || null;
+    const importing = !transferSource;
+    $("#project-transfer-title").textContent = importing ? "导入作品迁移包" : `导出《${project.title || "未命名作品"}》`;
+    $("#project-transfer-scope").textContent = importing
+      ? "选择从 OpenNovel 导出的文件（最大 512 MiB）。校验通过后，作品会作为独立副本出现在项目中心，现有作品可继续编辑。"
+      : "迁移包包含已保存的章节与版本、规划与设定、阅读进度和书签、媒体、作品引用的风格资料。请先保存希望带走的编辑草稿。命名快照、模型密钥和运行日志保留在本机。";
+    $("#project-transfer-status").textContent = "";
+    $("#project-transfer-file").value = "";
+    $("#project-transfer-file").required = importing;
+    $("#project-transfer-picker").classList.toggle("hidden", !importing);
+    $("#confirm-project-transfer").textContent = importing ? "导入为独立作品" : "保存迁移包";
+    $("#project-transfer-dialog").showModal();
+  }
+
+  async function submitProjectTransfer(event) {
+    event.preventDefault();
+    if (state.loading.transfer) return;
+    const source = transferSource, file = $("#project-transfer-file").files?.[0];
+    const status = $("#project-transfer-status"), dialog = $("#project-transfer-dialog");
+    if (!source && (!file?.size || file.size > 512 * 1024 * 1024)) {
+      status.textContent = "请选择有效的迁移包，最大为 512 MiB。";
+      return;
+    }
+    const controls = ["confirm-project-transfer", "close-project-transfer", "cancel-project-transfer", "project-transfer-file"];
+    setBusy("transfer", true);
+    for (const id of controls) $("#" + id).disabled = true;
+    try {
+      if (source) {
+        status.textContent = "正在导出，请在系统窗口选择保存位置。";
+        const name = Array.from(source.title || "作品").slice(0, 80).join("").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_");
+        const result = await window.ainovelDesktop.saveProjectBundle({ directory: source.path, filename: `OpenNovel-${name}.ainovel` });
+        if (result.saved) toast("已保存作品迁移包");
+      } else {
+        status.textContent = "正在读取并校验作品文件……";
+        const response = await fetch("/api/workspaces/transfer/import", {
+          method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.directory) throw new Error(data.error || "导入迁移包失败");
+        await loadWorkspaces();
+        toast(`已导入《${data.project?.name || "作品"}》，可从项目中心打开`);
+      }
+      dialog.close();
+    } catch (error) { status.textContent = error.message; }
+    finally {
+      for (const id of controls) $("#" + id).disabled = false;
+      setBusy("transfer", false);
     }
   }
 
@@ -1441,7 +1500,8 @@
         checkbox.checked = selected.has(entry.id);
         checkbox.disabled = saving || (!entry.ready && !checkbox.checked);
         const copy = el("span", "style-reference-copy");
-        copy.append(el("strong", "", entry.name || entry.id), el("small", "", entry.profileError ? `画像需修复：${entry.profileError}` : entry.ready ? "已蒸馏，可引用" : selected.has(entry.id) ? "已选条目需重新蒸馏，可取消引用" : "完成蒸馏后可引用"));
+        const readyLabel = entry.id.startsWith("packed-") ? "随作品迁入的风格资料，可引用" : "已蒸馏，可引用";
+        copy.append(el("strong", "", entry.name || entry.id), el("small", "", entry.profileError ? `画像需修复：${entry.profileError}` : entry.ready ? readyLabel : selected.has(entry.id) ? "已选条目需重新蒸馏，可取消引用" : "完成蒸馏后可引用"));
         checkbox.addEventListener("change", () => {
           if (saving || (checkbox.checked && !entry.ready)) return;
           if (checkbox.checked && selected.size >= 20) {
@@ -2526,7 +2586,7 @@
     }
   }
 
-  function locateIssue(issue) {
+  function locateEvidence(issue) {
     const chapter = issue.source?.chapter;
     if (!workbenchChapters().some(entry => entry.number === chapter && chapterHasContent(entry))) {
       toast("作品中找不到这条引文对应的章节。", "error");
@@ -2538,6 +2598,18 @@
     chapterWorkbench?.showEvidence(issue);
   }
 
+  function sourceFooter(issue) {
+    const { source } = issue;
+    const footer = el("div", "issue-source");
+    const labels = { verified: "已核对原文", current_match: "旧评审 · 当前稿匹配", ambiguous: "原文有多处匹配",
+      stale: "正文版本已变化", unmatched: "未找到原句", unavailable: "原稿暂不可用", missing: "尚未记录原句" };
+    footer.append(el("span", "", labels[source.status] || "待核对"));
+    if (["verified", "current_match"].includes(source.status)) {
+      footer.append(button(`定位第 ${source.chapter} 章原句`, "text-button", () => locateEvidence(issue)));
+    }
+    return footer;
+  }
+
   function issueCard(issue) {
     const card = el("article", "review-issue"), heading = el("div", "review-issue-heading");
     if (issue.severity) heading.append(el("span", "issue-severity", window.NovelReadableData.translated("severity", issue.severity)));
@@ -2547,16 +2619,50 @@
     if (source?.quote) card.append(el("blockquote", "issue-quote", source.quote));
     if (issue.evidence && issue.evidence !== source?.quote) card.append(el("p", "issue-evidence", issue.evidence));
     if (issue.suggestion) card.append(el("p", "issue-suggestion", issue.suggestion));
-    if (source && source.status !== "context") {
-      const located = ["verified", "current_match"].includes(source.status);
-      const footer = el("div", "issue-source");
-      const labels = { verified: "已核对原文", current_match: "旧评审 · 当前稿匹配", ambiguous: "原文有多处匹配",
-        stale: "正文版本已变化", unmatched: "未找到原句", unavailable: "原稿暂不可用" };
-      footer.append(el("span", "", labels[source.status] || "待核对"));
-      if (located) footer.append(button(`定位第 ${source.chapter} 章原句`, "text-button", () => locateIssue(issue)));
-      card.append(footer);
-    }
+    if (source && source.status !== "context") card.append(sourceFooter(issue));
     return card;
+  }
+
+  function renderForeshadows(audit) {
+    const entries = audit.foreshadows || [], select = $("#audit-clue"), previous = select.value;
+    $("#audit-clue-panel").classList.toggle("hidden", !entries.length);
+    select.replaceChildren();
+    $("#audit-clue-sources").replaceChildren();
+    if (!entries.length) return;
+    const selected = entries.find(entry => entry.id === previous) ||
+      entries.find(entry => entry.planted_at === audit.chapter || entry.resolved_at === audit.chapter) || entries[0];
+    for (const entry of entries) {
+      const status = window.NovelReadableData.translated("status", entry.status);
+      const title = entry.description ? `${entry.id} · ${entry.description}` : entry.id;
+      select.append(option(entry.id, `${title}（${status}）`, entry === selected));
+    }
+    select.value = selected.id;
+    loadClueSources();
+  }
+
+  async function loadClueSources() {
+    const directory = state.audit?.directory, id = $("#audit-clue").value;
+    if (!directory || !id || directory !== state.data?.directory) return;
+    // Each selection owns its result node. A late response cannot replace a
+    // newer selection, even when the author switches back to the same clue.
+    const body = el("div", "clue-sources");
+    body.append(el("p", "hint", "正在核对原文…"));
+    $("#audit-clue-sources").replaceChildren(body);
+    try {
+      const result = await api(`/api/audit/foreshadow?${new URLSearchParams({ directory, id })}`);
+      if (result.directory !== directory || result.entry.id !== id) return;
+      body.replaceChildren();
+      for (const { action, source } of result.evidence) {
+        const card = el("article", "review-issue");
+        card.append(el("strong", "", `${action === "plant" ? "铺垫" : "兑现"} · 第 ${source.chapter} 章`));
+        if (source.quote) card.append(el("blockquote", "issue-quote", source.quote));
+        card.append(sourceFooter({ source }));
+        body.append(card);
+      }
+      if (!result.entry.resolved_at) body.append(el("p", "hint", "尚未记录兑现章节。"));
+    } catch (error) {
+      body.replaceChildren(el("p", "hint", error.message));
+    }
   }
 
   function renderChapterIssues(review) {
@@ -2634,6 +2740,7 @@
       reviewContainer.append(details);
     }
     renderRuleSelection(audit.worldRuleSelection, audit.chapter);
+    renderForeshadows(audit);
     renderReadable(
       $("#audit-facts"),
       {
@@ -2643,7 +2750,6 @@
         characterSnapshots: audit.characterSnapshots,
         worldRules: audit.worldRules,
         timeline: audit.timeline,
-        foreshadows: audit.foreshadows,
         relationships: audit.relationships,
         stateChanges: audit.stateChanges,
       },
@@ -3600,6 +3706,10 @@
       if (state.view === "activity" && state.activityTab === "requests") modelRequestsPanel?.load();
     });
     $("#create-project").addEventListener("click", openProjectDialog);
+    $("#import-project-bundle").addEventListener("click", () => openProjectTransfer(null));
+    $("#project-transfer-form").addEventListener("submit", submitProjectTransfer);
+    $("#project-transfer-dialog").addEventListener("cancel", event => { if (state.loading.transfer) event.preventDefault(); });
+    for (const id of ["close-project-transfer", "cancel-project-transfer"]) $("#" + id).addEventListener("click", () => $("#project-transfer-dialog").close());
     $("#empty-create-project").addEventListener("click", openProjectDialog);
     $("#empty-import-project").addEventListener("click", () => setView("reader"));
     $("#manual-add-chapter").addEventListener("click", () => {
@@ -3661,6 +3771,7 @@
     $("#send-chapter-feedback").addEventListener("click", sendChapterFeedback);
     $("#accept-chapter").addEventListener("click", acceptChapter);
     $("#refresh-audit").addEventListener("click", loadAudit);
+    $("#audit-clue").addEventListener("change", loadClueSources);
     $("#open-chapter-audit").addEventListener("click", () => {
       if (!state.selectedChapter || state.loading.audit) return;
       $("#audit-chapter").value = String(state.selectedChapter);
@@ -3751,10 +3862,8 @@
       const view = location.hash.replace(/^#/, "");
       if (VIEW_META[view]) setView(view, false);
     });
-    window.addEventListener("beforeunload", () => {
-      saveInputs();
-      state.source?.close();
-    });
+    window.addEventListener("beforeunload", () => saveInputs());
+    window.addEventListener("pagehide", () => state.source?.close());
   }
 
   async function init() {

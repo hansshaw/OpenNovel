@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -499,7 +500,7 @@ func TestServiceAcceptsRevisionAndRefreshesFacts(t *testing.T) {
   "facts":{
     "title":"第一章","summary":"林墨连夜离城","characters":["林墨"],"key_events":["林墨离城"],
     "timeline_events":[{"time":"当夜","event":"林墨离开城市","characters":["林墨"]}],
-    "foreshadow_updates":[],"relationship_changes":[],
+    "foreshadow_updates":[{"id":"行踪","action":"plant","description":"离开的时间","quote":"连夜离开城市"}],"relationship_changes":[],
     "state_changes":[{"entity":"林墨","field":"location","old_value":"城中","new_value":"城外","reason":"主动离开"}],
     "cast_intros":[],"hook_type":null,"dominant_strand":null
   },
@@ -519,6 +520,10 @@ func TestServiceAcceptsRevisionAndRefreshesFacts(t *testing.T) {
 	if err != nil || record == nil || record.Origin != domain.ChapterOriginUser || record.Revision != 2 {
 		t.Fatalf("接纳记录错误: record=%+v err=%v", record, err)
 	}
+	evidence, err := st.ChapterForeshadowEvidence(1)
+	if err != nil || len(evidence) != 1 || evidence[0].Source.Status != "verified" || evidence[0].Source.Quote != "连夜离开城市" {
+		t.Fatalf("修订引文未绑定新正文: %+v, %v", evidence, err)
+	}
 	summary, _ := st.Summaries.LoadSummary(1)
 	if summary == nil || summary.Summary != "林墨连夜离城" {
 		t.Fatalf("摘要未刷新: %+v", summary)
@@ -532,6 +537,35 @@ func TestServiceAcceptsRevisionAndRefreshesFacts(t *testing.T) {
 	}
 	if cp := st.Checkpoints.LatestByStep(domain.ChapterScope(1), "revision_sync"); cp == nil {
 		t.Fatal("缺少 revision_sync checkpoint")
+	}
+}
+
+func TestRevisionCannotDropSetupUsedByLaterResolution(t *testing.T) {
+	st := newRevisionTestStore(t, 2)
+	acceptTestChapter(t, st, 1, "窗上有红印。", domain.ChapterFacts{
+		Title: "第一章", Summary: "发现红印", KeyEvents: []string{"发现红印"},
+		ForeshadowUpdates: []domain.ForeshadowUpdate{{ID: "红印", Action: "plant", Description: "窗上的红印", Quote: "窗上有红印"}},
+	})
+	acceptTestChapter(t, st, 2, "他认出了红印。", domain.ChapterFacts{
+		Title: "第二章", Summary: "认出红印", KeyEvents: []string{"认出红印"},
+		ForeshadowUpdates: []domain.ForeshadowUpdate{{ID: "红印", Action: "resolve", Quote: "他认出了红印"}},
+	})
+	if err := st.Drafts.SaveFinalChapter(1, "窗是关着的。"); err != nil {
+		t.Fatal(err)
+	}
+	model := &revisionModel{response: `{
+		"change_summary":"移除窗上红印","story_changed":true,"facts":{
+			"title":"第一章","summary":"房窗紧闭","characters":[],"key_events":["房窗紧闭"],
+			"timeline_events":[],"foreshadow_updates":[],"relationship_changes":[],
+			"state_changes":[],"cast_intros":[],"hook_type":null,"dominant_strand":null
+		},"style_delta":{"prose":[],"dialogue":[],"taboos":[]},"outline_impact":null,"downstream_issues":[]
+	}`}
+	if _, err := NewService(st, model, "分析用户修订", nil).Sync(context.Background()); err == nil || !strings.Contains(err.Error(), "回收未知伏笔") {
+		t.Fatalf("broken cross-chapter fact chain accepted: %v", err)
+	}
+	rows, err := st.ChapterForeshadowEvidence(1)
+	if err != nil || len(rows) != 1 || rows[0].Source.Status != "stale" {
+		t.Fatalf("old setup should be retained but stale against the edited manuscript: %+v, %v", rows, err)
 	}
 }
 

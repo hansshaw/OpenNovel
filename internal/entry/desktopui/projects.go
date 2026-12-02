@@ -436,7 +436,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 		p.CreatedAt = time.Now().Format(time.RFC3339)
 	}
 	normalizeProject(&p)
-	if err := validateProject(p, s.baseCfg, s.assetLoadOptions("")); err != nil {
+	if err := validateProject(p, s.baseCfg, s.assetLoadOptions(s.dir)); err != nil {
 		fail(w, 400, err.Error())
 		return
 	}

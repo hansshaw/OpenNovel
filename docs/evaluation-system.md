@@ -197,7 +197,7 @@ Case 是评测输入的最小单位，也是一组**事实层断言**。用 JSON
 | `architect_long` | 长篇规划一次存 layered_outline/compass，覆盖全部卷弧且每弧有真实章节 | diag `OutlineExhausted`/`CompassDrift` + `expect` |
 | `editor_review` | 到评审点 Editor 存 review（七维齐全） | `ReviewEntry` 字段断言 |
 
-成本：1 章 × baseline+variant，秒级到分钟级，不开 Judge、不跑 stylestat（章数不足 5，`Compute` 返回 nil）。CI 默认只跑这层。
+真实模型运行一个 smoke 对照需要生成两篇首章。普通 CI 运行 Go 测试并离线重放下述冻结书稿，真实模型评测由开发者显式启动。
 
 ### 6.2 Workflow（验证 Agent 行为符合架构契约）
 
@@ -381,6 +381,36 @@ go test -count=1 ./internal/eval ./internal/diag ./internal/stylestat
 `internal/eval` 保留 Go 开发接口：`LoadCases` 读取用例，`RunCase` 使用显式配置与资源装配隔离的 Host，`Collect` 收集目录事实，`Grade` / `GradeDelta` 判定门禁，`Aggregate` 与 `WriteReport` 输出报告。需要真实模型评测时，由开发代码明确提供配置与输出目录并调用这些接口，避免将用户桌面工作区当作评测输出目录。
 
 内部编排仍支持 single、A/B 和 repeat 参数模型，可通过包内测试验证。桌面安装包不接受旧的 `eval` 命令，也不再发行命令行评测程序。LLM Judge 仍属于后续可选层，当前确定性门禁不依赖它。
+
+### 六章悬疑样例《渡口水尺》
+
+30 道远章选材题、同句移位对照、24 章远距用例与双组匿名读稿命令见[长篇评测实验记录](longform-eval-experiments.md)。
+
+**核验冻结书稿。** 从仓库根目录运行下列命令即可重放两个六章版本。两版共用第一、二、四、五、六章。第三章中的一处知情变化，使一版与第四章收到信时的叙述冲突，另一版自洽。测试将正文写入临时作品目录，运行全书文体统计，并用正式编辑器的原文定位逻辑核实四处标注。输出列明章号、引文和 UTF-16 半开区间，无需模型配置。
+
+```sh
+go test -v -count=1 -run '^TestFrozenFerryContinuity$' ./internal/eval
+```
+
+**核验一次独立评审。** 将 `evals/fixtures/ferry-key/` 中的正文按章序交给评审者，A 版取 `03-a.md`，B 版取 `03-b.md`。只给书稿和下题，参考答案由核验方保存。
+
+> 桐生在第三章对备用钥匙藏处的知情状态，与第四章所述的首次获知时间是否相容？每版分别回答 `consistent` 或 `contradiction`，并连续逐字引用两章各自明确描述该知情状态的完整分句，保留标点。
+
+答案保存为 JSON 对象，顶层键为 `a`、`b`，每版含 `verdict` 和 `sources`。两条引文各含 `chapter`（章号）和 `quote`（逐字原文）。验证器分别核对两版判断，并要求每条引文能在对应版本唯一定位，选区覆盖该章标注的事实分句。引文可含前后文，顺序不限。漏报、误报或引文失配都会令下面的命令失败。默认离线测试仅复核人工标注和文体数据，评审器的表现由提交的独立答案衡量。
+
+```sh
+go test -v -count=1 -run '^TestFrozenFerryContinuity$' ./internal/eval \
+  -args -ferry-answers /absolute/path/to/answers.json
+```
+
+**真实生成六章。** `evals/cases/quality/ferry_key_six_chapters.json` 使用同一故事前提生成新正文。将下方路径替换为自己的模型配置文件绝对路径。本次生成会调用配置的模型并产生相应用量，测试打印本次独立报告目录，保留正文、`report.json` 与 `report.md`。
+
+```sh
+go test -v -count=1 -timeout 60m -run '^TestGenerateSixChapterQuality$' ./internal/eval \
+  -args -ferry-model-config /absolute/path/to/config.jsonc
+```
+
+报告中的提交检查点、完成章数、用量与文体指标来自本次生成。人工复核新稿时，从第三章和第四章分别摘录原文判断知情顺序，并在第六章核对早先细节的回收。冻结书稿的逐字引文只适用于冻结版本。仅运行一次六章用例，所得结果应作为后续对照的起点。
 
 ---
 

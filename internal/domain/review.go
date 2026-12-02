@@ -24,6 +24,18 @@ type ForeshadowUpdate struct {
 	ID          string `json:"id"`
 	Action      string `json:"action"` // plant / advance / resolve
 	Description string `json:"description,omitempty"`
+	Quote       string `json:"quote,omitempty"`
+	// Bound by the application at acceptance. Offsets are resolved against the
+	// current file so CRLF and a leading BOM map to the editor's UTF-16 text.
+	QuoteContentSHA256 string `json:"quote_content_sha256,omitempty"`
+}
+
+// ForeshadowEvidence represents one action in an accepted chapter.
+type ForeshadowEvidence struct {
+	ID          string       `json:"id"`
+	Action      string       `json:"action"`
+	Description string       `json:"description,omitempty"`
+	Source      ReviewSource `json:"source"`
 }
 
 // RestoreOwnPlants 把旧记录里本章种下、而新记录未再声明的伏笔 plant 补回队首。

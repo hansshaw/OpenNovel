@@ -47,6 +47,15 @@ type Library struct {
 	root string
 }
 
+// OpenSnapshot opens an immutable library embedded in a single project without
+// creating directories or registering an unpublished staging path.
+func OpenSnapshot(root string) (*Library, error) {
+	if err := checkPath(filepath.Join(root, "entries"), true); err != nil {
+		return nil, err
+	}
+	return &Library{root: root}, nil
+}
+
 var opened = struct {
 	sync.Mutex
 	libraries map[string]*Library

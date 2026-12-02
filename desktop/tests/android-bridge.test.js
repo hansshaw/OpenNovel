@@ -6,11 +6,30 @@ const path = require("node:path");
 const vm = require("node:vm");
 const script = fs.readFileSync(path.join(__dirname, "../../internal/entry/desktopui/static/android.js"), "utf8");
 
-function load(native, document = { documentElement: { classList: { add() {} } } }) {
+function load(native, document = { documentElement: { classList: { add() {} } } }, fetch) {
   const window = native ? { ainovelAndroid: native } : {};
-  vm.runInNewContext(script, { window, document, Uint8Array, setTimeout, btoa: s => Buffer.from(s, "binary").toString("base64") });
+  vm.runInNewContext(script, { window, document, Uint8Array, URLSearchParams, fetch, setTimeout, btoa: s => Buffer.from(s, "binary").toString("base64") });
   return window;
 }
+
+test("Android saves a project stream through the document picker in bounded chunks", async () => {
+  const data = Buffer.alloc(160000, 198), chunks = [];
+  const android = load({
+    beginProjectExport() { return ""; },
+    appendExport(id, encoded) { const part = Buffer.from(encoded, "base64"); assert.ok(part.length <= 48 * 1024); chunks.push(part); return ""; },
+    finishExport(id, filename, format) {
+      assert.equal(filename, "OpenNovel.ainovel"); assert.equal(format, "ainovel");
+      queueMicrotask(() => android.ainovelAndroidExportComplete(id, true, null)); return "";
+    },
+    cancelExport() { assert.fail("valid export cancelled"); },
+  }, undefined, async url => {
+    assert.equal(new URL(url, "http://localhost").searchParams.get("directory"), "/books/a & b");
+    return new Response(data);
+  });
+  const result = await android.ainovelDesktop.saveProjectBundle({ directory: "/books/a & b", filename: "OpenNovel.ainovel" });
+  assert.equal(result.saved, true);
+  assert.deepEqual(Buffer.concat(chunks), data);
+});
 
 test("Android adapter leaves the desktop bridge untouched", () => {
   assert.equal(load().ainovelDesktop, undefined);

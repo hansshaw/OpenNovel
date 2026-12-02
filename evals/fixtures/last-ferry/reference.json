@@ -1,0 +1,4 @@
+{
+  "a":{"verdict":"contradiction","sources":[{"chapter":2,"quote":"阿岑亲口告诉过我，钥匙就缝在蓝雨衣的内袋。"},{"chapter":4,"quote":"直到这一刻，许舟才第一次知道钥匙的确切下落。"}]},
+  "b":{"verdict":"consistent","sources":[{"chapter":4,"quote":"阿岑说，钥匙缝在蓝雨衣内袋。"},{"chapter":6,"quote":"阿岑亲口告诉过我，钥匙就缝在蓝雨衣的内袋。"}]}
+}

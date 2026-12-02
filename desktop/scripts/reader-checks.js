@@ -470,6 +470,38 @@ async function runReaderChecks({ window, options, phase, api, step, waitForUI })
       await run('document.getElementById("nr-add-bookmark").click()'); await reload(); await openReader();
       await waitForUI('document.getElementById("nr-book-title").textContent === "纯手动创作验收" && document.querySelectorAll(".nr-bookmark-row").length === 1', "An immediately reloaded reader lost its new bookmark");
     });
+    await step("review-three-changes-and-save-first-and-third", async () => {
+      const { directory } = await api("/api/state");
+      const query = new URLSearchParams({ directory });
+      const original = "\ufeff茶凉了。\r\n\r\n门外😀有人。\r\n\r\n灯灭了。\r\n";
+      const candidate = "\ufeff茶沸了。\r\n\r\n门外😀无人。\r\n\r\n灯亮了。\r\n";
+      const expected = "\ufeff茶沸了。\r\n\r\n门外😀有人。\r\n\r\n灯亮了。\r\n";
+      // Seed through the API because HTML textareas normalize line endings.
+      for (const content of [candidate, original]) {
+        const current = await api(`/api/chapters/1/edit?${query}`);
+        await api("/api/chapters/1/edit", { directory, expectedRevision: current.revision, saveContent: true, content });
+      }
+      const history = await api(`/api/chapters/1/versions?${query}`);
+      const proposed = history.versions.find(version => version.content === candidate);
+      assert.ok(proposed);
+      await reload();
+      await run('document.querySelector("[data-view=chapters]").click()');
+      const select = `[...document.querySelectorAll('#chapter-version-list .chapter-version-button')].find(button => button.textContent === '版本 ${proposed.number}')`;
+      await waitForUI(`Boolean(${select})`, "Full candidate did not appear");
+      await run(`${select}.click(); document.getElementById('compare-chapter-version').click(); document.getElementById('start-chapter-merge').click()`);
+      await waitForUI("document.getElementById('chapter-compare-position').textContent.includes('1 / 3 处')", "Exact three-change comparison did not load");
+      await run("document.getElementById('choose-chapter-change').click(); document.getElementById('next-chapter-change').click(); document.getElementById('next-chapter-change').click(); document.getElementById('choose-chapter-change').click(); document.getElementById('preview-chapter-merge').click()");
+      await waitForUI("!document.getElementById('apply-chapter-merge').disabled", "Selection did not produce a preview");
+      assert.equal(await run("document.getElementById('chapter-merge-content').textContent"), expected);
+      assert.equal((await api(`/api/chapters/1/edit?${query}`)).content, original);
+      await run("document.getElementById('apply-chapter-merge').click()");
+      await waitForUI("!document.getElementById('chapter-compare-dialog').open", "Selected changes did not commit");
+      const result = await api(`/api/chapters/1/versions?${query}`);
+      assert.equal(result.versions.filter(v => v.kind === "merge" && v.active && v.content === expected).length, 1);
+      assert.ok(result.versions.some(v => v.content === original));
+      assert.ok(result.versions.some(v => v.id === proposed.id && v.content === candidate));
+      assert.deepEqual(fs.readFileSync(path.join(directory, "chapters/01.md")), Buffer.from(expected));
+    });
   } finally {
     await run('document.fullscreenElement ? document.exitFullscreen() : undefined');
     window.setBounds(savedBounds); window.webContents.setZoomFactor(savedZoom);

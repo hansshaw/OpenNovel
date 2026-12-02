@@ -35,7 +35,7 @@ const versions = (chapter = 1, extra = {}) => ({ directory: "/books/one", chapte
   { id: "candidate", number: 2, title: "新稿", content: "新稿正文", active: false, instruction: "改写结尾" },
 ], ...extra });
 
-function harness({ androidStorage = null } = {}) {
+function harness({ androidStorage = null, desktop = null } = {}) {
   const nodes = new Map(), calls = [], notices = [];
   const $ = (id) => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
   const lifecycle = new Map();
@@ -47,6 +47,9 @@ function harness({ androidStorage = null } = {}) {
   if (androidStorage) Object.assign(browser.window, {
     ainovelAndroid: {}, confirm: () => true, addEventListener: (name, callback) => lifecycle.set(name, callback),
     localStorage: { getItem: (key) => androidStorage.get(key) ?? null, setItem: (key, value) => androidStorage.set(key, value), removeItem: (key) => androidStorage.delete(key) },
+  });
+  if (desktop) Object.assign(browser.window, {
+    ainovelDesktop: desktop, confirm: () => true, addEventListener: (name, callback) => lifecycle.set(name, callback),
   });
   for (const name of ["chapter-comparison.js", "chapter-workbench.js"]) {
     vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, "../../internal/entry/desktopui/static", name), "utf8"), browser);
@@ -70,6 +73,11 @@ function harness({ androidStorage = null } = {}) {
   return { $, panel, calls, notices, flush,
     keydown: event => lifecycle.get("keydown")(event),
     flushBackups: () => lifecycle.get("pagehide")?.(),
+    beforeUnload: () => {
+      const event = { preventDefault() { this.defaultPrevented = true; } };
+      lifecycle.get("beforeunload")?.(event);
+      return event;
+    },
     respond: (callback) => { respond = callback; },
     context: (value) => { context = { ...context, ...value }; },
     chapters: (value) => { chapters = value; },
@@ -191,6 +199,210 @@ test("Android restores unsaved chapter text and plan after process restart witho
   assert.equal(reopened.calls.some((call) => call.options?.method), false);
   assert.equal(reopened.$("save-chapter-content").disabled, false);
   assert.equal(reopened.$("save-chapter-plan").disabled, false);
+});
+
+test("desktop recovery survives SQLite reopen, isolates books, and preserves the remaining edit after a partial save", async (t) => {
+  const { openDatabase } = require("../database");
+  const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "ainovel-drafts-"));
+  const file = path.join(root, "desktop.sqlite");
+  let database = openDatabase(file);
+  t.after(() => { database.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const desktop = {
+    getChapterDraft: (...args) => Promise.resolve(database.getChapterDraft(...args)),
+    setChapterDraft: (...args) => database.setChapterDraft(...args),
+  };
+  const first = harness({ desktop }); first.panel.sync(); await first.flush();
+  await first.input("edit-core-event", "新规划");
+  await first.input("edit-chapter-content", "重开后继续写的草稿");
+  first.flushBackups();
+  database.close(); database = openDatabase(file);
+  const ui = harness({ desktop });
+  ui.context({ directory: "/books/two" });
+  ui.respond(async url => url.includes("/edit") ? edit(1, { directory: "/books/two" }) : versions(1, { directory: "/books/two" }));
+  ui.panel.sync(); await ui.flush();
+  assert.equal(ui.$("edit-chapter-content").value, "正文1");
+  ui.context({ directory: "/books/one" });
+  ui.respond(async url => url.includes("/edit") ? edit() : versions());
+  ui.panel.sync(); await ui.flush();
+  assert.equal(ui.$("edit-chapter-content").value, "重开后继续写的草稿");
+  assert.equal(ui.$("edit-core-event").value, "新规划");
+  assert.equal(ui.calls.some(call => call.options?.method), false);
+  ui.respond(async (url, options) => options?.method ? edit(1, { revision: "plan-saved", coreEvent: "新规划" }) : versions());
+  await ui.panel.saveEdits(true);
+  const remaining = JSON.parse(database.getChapterDraft("/books/one", 1));
+  assert.equal(remaining.revision, "plan-saved");
+  assert.equal(remaining.value.content, "重开后继续写的草稿");
+  ui.respond(async (url, options) => options?.method ? edit(1, { revision: "body-saved", coreEvent: "新规划", content: remaining.value.content }) : versions());
+  await ui.panel.saveEdits(false);
+  assert.equal(database.getChapterDraft("/books/one", 1), null);
+});
+
+test("desktop write failure retains a retryable draft; a changed manuscript allows an explicit discard", async () => {
+  let record = null, fail = true;
+  const desktop = { getChapterDraft: async () => record, setChapterDraft: (_dir, _chapter, value) => {
+    if (fail) throw new Error("磁盘已满");
+    record = value;
+  } };
+  const first = harness({ desktop });
+  first.panel.sync(); await first.flush();
+  await first.input("edit-chapter-content", "不能丢失的草稿");
+  first.flushBackups();
+  assert.equal(record, null);
+  assert.match(first.$("chapter-editor-status").textContent, /备份未成功/);
+  fail = false; await first.click("retry-chapter-draft-backup");
+  assert.equal(JSON.parse(record).value.content, "不能丢失的草稿");
+  const changed = harness({ desktop });
+  changed.respond(async url => url.includes("/edit") ? edit(1, { revision: "changed", content: "正式稿已更新" }) : versions());
+  changed.panel.sync(); await changed.flush();
+  assert.equal(changed.$("edit-chapter-content").value, "正式稿已更新");
+  assert.equal(changed.$("chapter-draft-recovery").classList.contains("hidden"), false);
+  await changed.click("discard-local-chapter-draft");
+  assert.equal(record, null);
+  assert.equal(changed.calls.some(call => call.options?.method), false);
+});
+
+test("a delayed desktop draft read cannot replace a subsequently opened chapter", async () => {
+  let finishOldRead;
+  const desktop = {
+    getChapterDraft: (_dir, chapter) => chapter === 1 ? new Promise(resolve => { finishOldRead = resolve; }) : Promise.resolve(null),
+    setChapterDraft: () => {},
+  };
+  const h = harness({ desktop }); h.panel.sync(); await h.flush();
+  h.context({ chapter: 2 });
+  h.respond(async url => url.includes("/edit") ? edit(2) : versions(2));
+  h.panel.sync(); await h.flush();
+  await h.input("edit-chapter-content", "第二章的新草稿");
+  finishOldRead(null); await h.flush();
+  assert.equal(h.$("edit-chapter-content").value, "第二章的新草稿");
+  h.flushBackups();
+});
+
+test("resetting an ordinary desktop draft removes it from storage and reopens the saved manuscript", async () => {
+  let record = null;
+  const desktop = {
+    getChapterDraft: async () => record,
+    setChapterDraft: (_directory, _chapter, value) => { record = value; },
+  };
+  const ui = harness({ desktop }); ui.panel.sync(); await ui.flush();
+  await ui.input("edit-chapter-content", "将放弃的修改");
+  await ui.input("edit-core-event", "将放弃的规划");
+  assert.match(ui.$("chapter-editor-status").textContent, /正在本机暂存/);
+  ui.flushBackups();
+  assert.match(ui.$("chapter-editor-status").textContent, /草稿已暂存到本机/);
+  assert.ok(record);
+  await ui.click("reset-chapter-edits");
+  assert.equal(record, null);
+  const reopened = harness({ desktop }); reopened.panel.sync(); await reopened.flush();
+  assert.equal(reopened.$("edit-chapter-content").value, "正文1");
+  assert.equal(reopened.$("edit-core-event").value, "原始事件");
+  assert.equal(ui.calls.some(call => call.options?.method), false);
+});
+
+test("failed initial draft read cannot overwrite unknown manuscript edits when draft writes are available", async () => {
+  let unavailable = false, record = null;
+  const desktop = {
+    getChapterDraft: async () => { if (unavailable) throw new Error("暂时不可读"); return record; },
+    setChapterDraft: (_directory, _chapter, value) => { record = value; },
+  };
+  const first = harness({ desktop }); first.panel.sync(); await first.flush();
+  await first.input("edit-chapter-content", "待读取的正文草稿"); first.flushBackups();
+  const saved = record;
+  unavailable = true;
+  const ui = harness({ desktop }); ui.panel.sync(); await ui.flush();
+  assert.equal(ui.$("edit-core-event").disabled, true);
+  assert.match(ui.$("chapter-editor-status").textContent, /请重试读取/);
+  await ui.input("edit-core-event", "尝试写入新规划"); ui.flushBackups();
+  await ui.panel.saveEdits(true);
+  assert.equal(record, saved);
+  assert.equal(ui.calls.some(call => call.options?.method), false);
+  unavailable = false; await ui.click("retry-read-chapter-draft");
+  assert.equal(ui.$("edit-chapter-content").value, "待读取的正文草稿");
+  assert.equal(ui.$("edit-core-event").value, "原始事件");
+  assert.equal(ui.$("edit-core-event").disabled, false);
+});
+
+test("a failed desktop draft write or removal blocks unload until it succeeds", async () => {
+  let fail = true, record = null;
+  const desktop = {
+    getChapterDraft: async () => record,
+    setChapterDraft: (_directory, _chapter, value) => { if (fail) throw new Error("磁盘已满"); record = value; },
+  };
+  const ui = harness({ desktop }); ui.panel.sync(); await ui.flush();
+  await ui.input("edit-chapter-content", "不能失去的修改");
+  assert.equal(ui.beforeUnload().defaultPrevented, true);
+  fail = false;
+  assert.equal(ui.beforeUnload().defaultPrevented, undefined);
+  assert.equal(JSON.parse(record).value.content, "不能失去的修改");
+  const changed = harness({ desktop });
+  changed.respond(async url => url.includes("/edit") ? edit(1, { revision: "changed", content: "新的正式稿" }) : versions());
+  changed.panel.sync(); await changed.flush();
+  fail = true;
+  await changed.click("discard-local-chapter-draft");
+  assert.match(changed.$("chapter-editor-status").textContent, /备份尚未清除/);
+  assert.doesNotMatch(changed.$("chapter-editor-status").textContent, /已放弃/);
+  assert.equal(changed.beforeUnload().defaultPrevented, true);
+  assert.notEqual(record, null);
+  fail = false; await changed.click("retry-chapter-draft-backup");
+  assert.equal(record, null);
+  assert.equal(changed.beforeUnload().defaultPrevented, undefined);
+});
+
+test("resolving a newer recovery entry preserves the older draft across reopen for both restore and discard", async () => {
+  for (const action of ["restore", "discard"]) {
+    let record = null;
+    const desktop = { getChapterDraft: async () => record, setChapterDraft: (_dir, _chapter, value) => { record = value; } };
+    async function openRevision(revision) {
+      const ui = harness({ desktop });
+      ui.respond(async url => url.includes("/edit") ? edit(1, { revision, content: `正式稿${revision}` }) : versions());
+      ui.panel.sync(); await ui.flush();
+      return ui;
+    }
+    const a = await openRevision("A"); await a.input("edit-chapter-content", "A 未采用的正文"); a.flushBackups();
+    const b = await openRevision("B"); await b.input("edit-core-event", "B 未采用的规划"); b.flushBackups();
+    const c = await openRevision("C");
+    await c.click(`${action}-local-chapter-draft`);
+    assert.equal(c.$("chapter-draft-recovery").classList.contains("hidden"), false);
+    const reopened = await openRevision("C");
+    assert.equal(reopened.$("edit-core-event").value, action === "restore" ? "B 未采用的规划" : "原始事件");
+    await reopened.click("restore-local-chapter-draft");
+    assert.equal(reopened.$("edit-chapter-content").value, "A 未采用的正文");
+    assert.equal(reopened.$("chapter-draft-recovery").classList.contains("hidden"), true);
+  }
+});
+
+test("adopting another version or receiving a save conflict preserves live drafts for recovery without restarting", async () => {
+  for (const change of ["adoption", "conflict"]) {
+    let record = null, revision = "A", savedWith = null;
+    const desktop = { getChapterDraft: async () => record, setChapterDraft: (_dir, _ch, value) => { record = value; } };
+    const ui = harness({ desktop });
+    ui.respond(async (url, options) => {
+      if (url.endsWith("/apply")) { revision = "B"; return {}; }
+      if (url.includes("/versions")) return versions(1, { currentContentHash: revision });
+      if (options?.method) {
+        if (options.body.expectedRevision !== revision) throw Object.assign(new Error("正式稿已变化"), { status: 409 });
+        savedWith = options.body.expectedRevision;
+        return edit(1, { revision: "C", content: options.body.content });
+      }
+      return edit(1, { revision, content: `正式稿${revision}` });
+    });
+    ui.panel.sync(); await ui.flush();
+    await ui.input("edit-chapter-content", "A 的修改"); await ui.input("edit-core-event", "A 的规划");
+    if (change === "adoption") {
+      ui.panel.selectVersion("candidate"); await ui.panel.applyVersion();
+      ui.panel.onResult({ action: "apply-chapter-version", directory: "/books/one" });
+      await ui.flush();
+    } else {
+      revision = "B";
+      await ui.panel.saveEdits(false);
+    }
+    assert.equal(ui.$("edit-chapter-content").value, "正式稿B");
+    assert.equal(ui.$("chapter-draft-recovery").classList.contains("hidden"), false);
+    await ui.click("restore-local-chapter-draft");
+    assert.equal(ui.$("edit-core-event").value, "A 的规划");
+    assert.equal(ui.$("edit-chapter-content").value, "A 的修改");
+    await ui.panel.saveEdits(false);
+    assert.equal(savedWith, "B");
+  }
 });
 
 test("old phone draft keeps the current thread markers and a manual change submits one name per line", async () => {
@@ -629,6 +841,71 @@ test("comparing a candidate navigates separate changes without saving or replaci
   assert.equal(h.$("edit-chapter-content").value, "未提交的私稿");
   assert.equal(h.calls.some(call => call.options?.method), false);
 });
+
+for (const platform of ["desktop", "android"]) {
+  test(`${platform} reviews exact changes, invalidates stale selections and commits only previewed IDs`, async () => {
+    const h = harness(platform === "android" ? { androidStorage: new Map() } : { desktop: { getChapterDraft: () => null, setChapterDraft: () => true } });
+    const source = "\ufeff旧茶。\r\n\r\n旧门😀。\r\n旧灯。", result = "\ufeff新茶。\r\n\r\n旧门😀。\r\n新灯。";
+    const history = versions();
+    history.versions[0].content = source;
+    history.versions[1].content = result.replace("旧门", "新门");
+    let saved = false, stale = false;
+    const checked = body => Array.from(body.selected);
+    h.respond(async (url, options) => {
+      if (url.endsWith("/merge")) {
+        if (options.body.action === "compare") return { revision: "examined", baseHash: "base", candidateHash: "proposed", changes: [
+          { before: "旧茶。", after: "新茶。" }, { before: "旧门😀。", after: "新门😀。" }, { before: "旧灯。", after: "新灯。" },
+        ] };
+        assert.deepEqual(checked(options.body), [0, 2]);
+        assert.equal(options.body.baseHash, "base");
+        assert.equal(options.body.candidateHash, "proposed");
+        if (stale) throw Object.assign(new Error("正式稿已变化"), { status: 409 });
+        return { content: result, previewHash: "proof" };
+      }
+      if (url.includes("/versions")) return history;
+      if (options?.method) {
+        const body = options.body;
+        assert.equal(body.expectedRevision, "examined");
+        assert.equal(body.content, undefined);
+        assert.deepEqual(checked(body.merge), [0, 2]);
+        assert.equal(body.merge.previewHash, "proof");
+        assert.equal(body.merge.versionId, "candidate");
+        saved = true;
+      }
+      return edit(1, { content: saved ? result : source, syncRequired: saved });
+    });
+    h.panel.sync(); await h.flush();
+    h.panel.selectVersion("candidate");
+    await h.click("compare-chapter-version");
+    async function choose(checked) {
+      h.$("choose-chapter-change").checked = checked;
+      await h.$("choose-chapter-change").listeners.get("change")();
+    }
+    async function selectFirstAndThird() {
+      await h.click("start-chapter-merge");
+      assert.equal(h.$("apply-chapter-merge").disabled, true);
+      await choose(true); await h.click("next-chapter-change");
+      assert.equal(h.$("choose-chapter-change").checked, false);
+      assert.equal(h.$("chapter-compare-before").textContent, "旧门😀。");
+      await h.click("next-chapter-change"); await choose(true);
+    }
+    await selectFirstAndThird();
+    stale = true;
+    await h.click("preview-chapter-merge");
+    assert.match(h.$("chapter-merge-status").textContent, /重新读取/);
+    assert.equal(h.$("chapter-merge-controls").classList.contains("hidden"), true);
+    stale = false;
+    await selectFirstAndThird(); await h.click("preview-chapter-merge");
+    assert.equal(h.$("chapter-merge-content").textContent, result);
+    assert.equal(saved, false);
+    await choose(false);
+    assert.equal(h.$("apply-chapter-merge").disabled, true);
+    await choose(true); await h.click("preview-chapter-merge"); await h.click("apply-chapter-merge");
+    assert.equal(saved, true);
+    assert.equal(h.$("chapter-compare-dialog").open, false);
+    assert.match(h.notices.at(-1), /同步章节事实/);
+  });
+}
 
 test("comparison supports a cleared manuscript, formatting-only spacing and large separated edits", async () => {
   const h = harness(), history = versions();

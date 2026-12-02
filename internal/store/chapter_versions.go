@@ -88,7 +88,7 @@ func (s *ChapterVersionStore) EnsureCurrent(chapter int, title, content string) 
 		}
 		hash := domain.ChapterContentSHA256(content)
 		for i := len(file.Versions) - 1; i >= 0; i-- {
-			if file.Versions[i].ContentHash == hash && (file.Versions[i].Selection == nil || file.Versions[i].Content == content) {
+			if file.Versions[i].ContentHash == hash && file.Versions[i].Content == content {
 				result = file.Versions[i]
 				return nil
 			}
@@ -105,7 +105,7 @@ func (s *ChapterVersionStore) EnsureCurrent(chapter int, title, content string) 
 }
 
 func makeChapterVersion(chapter, number int, title, content, instruction, kind string) (domain.ChapterVersion, error) {
-	if chapter <= 0 || strings.TrimSpace(content) == "" {
+	if chapter <= 0 || (strings.TrimSpace(content) == "" && kind != "original" && kind != "merge") {
 		return domain.ChapterVersion{}, fmt.Errorf("章节正文不能为空")
 	}
 	if len(content) > 8<<20 {
@@ -182,7 +182,7 @@ func (s *ChapterVersionStore) List(chapter int, currentContent string) ([]domain
 		hash := domain.ChapterContentSHA256(currentContent)
 		active := -1
 		for i, version := range file.Versions {
-			if version.ContentHash == hash && (version.Selection == nil || version.Content == currentContent) {
+			if version.ContentHash == hash && version.Content == currentContent {
 				active = i
 				if version.ID == file.ActiveID {
 					break
@@ -236,14 +236,22 @@ func (s *ChapterVersionStore) Activate(chapter int, id string) error {
 // ChapterRecords remains the last accepted facts baseline, so revision.Scan
 // prevents generation until the existing revision-sync flow rebuilds it.
 func (s *ChapterVersionStore) SaveManual(chapter int, title, content, expectedSHA string) (domain.ChapterVersion, error) {
-	return s.saveContent(chapter, "", title, content, expectedSHA)
+	return s.saveContent(chapter, "", title, content, expectedSHA, "")
+}
+
+// SaveMerged checks the exact source bytes inside the manuscript write lock.
+func (s *ChapterVersionStore) SaveMerged(chapter int, title, content, expectedSourceHash, note string) (domain.ChapterVersion, error) {
+	if note == "" || strings.TrimSpace(content) == "" {
+		return domain.ChapterVersion{}, fmt.Errorf("无效的章节合并")
+	}
+	return s.saveContent(chapter, "", title, content, expectedSourceHash, note)
 }
 
 func (s *ChapterVersionStore) Apply(chapter int, id, expectedSHA string) (domain.ChapterVersion, error) {
 	if !chapterVersionID.MatchString(id) {
 		return domain.ChapterVersion{}, ErrChapterVersionNotFound
 	}
-	return s.saveContent(chapter, id, "", "", expectedSHA)
+	return s.saveContent(chapter, id, "", "", expectedSHA, "")
 }
 
 func (s *ChapterVersionStore) requireNoPendingTransaction() error {
@@ -260,7 +268,7 @@ func (s *ChapterVersionStore) requireNoPendingTransaction() error {
 	return nil
 }
 
-func (s *ChapterVersionStore) saveContent(chapter int, id, title, content, expectedSHA string) (domain.ChapterVersion, error) {
+func (s *ChapterVersionStore) saveContent(chapter int, id, title, content, expectedSHA, mergeNote string) (domain.ChapterVersion, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var result domain.ChapterVersion
@@ -302,7 +310,11 @@ func (s *ChapterVersionStore) saveContent(chapter int, id, title, content, expec
 		if err != nil {
 			return err
 		}
-		if domain.ChapterContentSHA256(string(current)) != expectedSHA {
+		digest := domain.ChapterContentSHA256(string(current))
+		if mergeNote != "" {
+			digest = domain.ChapterSourceSHA256(string(current))
+		}
+		if digest != expectedSHA {
 			return fmt.Errorf("正文已变化，请刷新后再保存或覆盖")
 		}
 		file, err := s.loadUnlocked(chapter)
@@ -311,7 +323,7 @@ func (s *ChapterVersionStore) saveContent(chapter int, id, title, content, expec
 		}
 		foundCurrent := false
 		for _, version := range file.Versions {
-			if version.ContentHash == expectedSHA {
+			if version.Content == string(current) {
 				foundCurrent = true
 				break
 			}
@@ -342,13 +354,26 @@ func (s *ChapterVersionStore) saveContent(chapter int, id, title, content, expec
 				return err
 			}
 		} else {
-			result, err = makeChapterVersion(chapter, len(file.Versions)+1, title, content, "用户手动编辑并保存", "manual")
+			note, kind := "用户手动编辑并保存", "manual"
+			if mergeNote != "" {
+				note, kind = mergeNote, "merge"
+			}
+			result, err = makeChapterVersion(chapter, len(file.Versions)+1, title, content, note, kind)
 			if err != nil {
 				return err
 			}
 			file.Versions = append(file.Versions, result)
 		}
 		// Save both old and new manuscripts before touching the active file.
+		var previousVersions []byte
+		if mergeNote != "" {
+			// The immutable candidate already exists. A failed partial adoption
+			// must leave the history retryable without publishing a second merge.
+			previousVersions, err = s.io.ReadFileUnlocked(chapterVersionsPath(chapter))
+			if err != nil {
+				return err
+			}
+		}
 		if err := s.io.WriteJSONUnlocked(chapterVersionsPath(chapter), file); err != nil {
 			return err
 		}
@@ -356,11 +381,18 @@ func (s *ChapterVersionStore) saveContent(chapter int, id, title, content, expec
 			result.Active = false
 			// Recovery writes bypass the injected/failing mutation path: a failed
 			// save must never report failure while silently replacing the original.
-			return errors.Join(cause,
+			rollbackErr := errors.Join(cause,
 				s.io.writeFileUnlockedRaw(fmt.Sprintf("chapters/%02d.md", chapter), current, 0o644),
 				s.io.writeFileUnlockedRaw("meta/progress.json", previousProgress, 0o644))
+			if previousVersions != nil {
+				rollbackErr = errors.Join(rollbackErr, s.io.writeFileUnlockedRaw(chapterVersionsPath(chapter), previousVersions, 0o644))
+			}
+			return rollbackErr
 		}
 		if err := s.io.WriteMarkdownUnlocked(fmt.Sprintf("chapters/%02d.md", chapter), result.Content); err != nil {
+			if previousVersions != nil {
+				return errors.Join(err, s.io.writeFileUnlockedRaw(chapterVersionsPath(chapter), previousVersions, 0o644))
+			}
 			return err
 		}
 		if progress.ChapterWordCounts == nil {

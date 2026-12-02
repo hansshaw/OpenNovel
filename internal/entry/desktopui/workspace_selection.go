@@ -75,7 +75,7 @@ func requiresSelectedProject(pattern string) bool {
 	if !strings.Contains(pattern, " /api/") {
 		return false
 	}
-	for _, prefix := range []string{"/api/config", "/api/media-models", "/api/jobs", "/api/reader/", "/api/desktop/"} {
+	for _, prefix := range []string{"/api/config", "/api/media-models", "/api/jobs", "/api/reader/", "/api/desktop/", "/api/workspaces/transfer/"} {
 		if strings.HasPrefix(strings.SplitN(pattern, " ", 2)[1], prefix) {
 			return false
 		}

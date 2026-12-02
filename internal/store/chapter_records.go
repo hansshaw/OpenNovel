@@ -75,6 +75,11 @@ func (s *ChapterRecordStore) Accept(chapter int, origin domain.ChapterOrigin, co
 func prepareChapterRecord(existing *domain.ChapterRecord, chapter int, origin domain.ChapterOrigin, content string, facts domain.ChapterFacts, style domain.StyleDelta) (*domain.ChapterRecord, bool) {
 	digest := domain.ChapterContentSHA256(content)
 	revision := 1
+	var previous []domain.ForeshadowUpdate
+	if existing != nil {
+		previous = existing.Facts.ForeshadowUpdates
+	}
+	facts.ForeshadowUpdates = BindForeshadowQuotes(facts.ForeshadowUpdates, previous, digest)
 	if existing != nil {
 		// 覆盖旧记录时保住本章自己种下的伏笔：重写只换正文，不该抹掉这一章的埋设事实。
 		facts.ForeshadowUpdates = domain.RestoreOwnPlants(existing.Facts.ForeshadowUpdates, facts.ForeshadowUpdates)

@@ -380,6 +380,36 @@ test("audit summaries, verdicts and fact projections remain readable without rep
   assert.equal(JSON.stringify(h.api.state.audit), before);
 });
 
+test("late source lookups cannot replace the selected clue or enable a stale quotation", async () => {
+  const h = harness();
+  const directory = h.api.state.data.directory;
+  const entries = [
+    { id: "旧信", description: "未署名", planted_at: 1, resolved_at: 4, status: "resolved" },
+    { id: "船票", description: "缺角", planted_at: 2, status: "planted" },
+  ];
+  h.api.state.audit = { directory, chapter: 4, foreshadows: entries };
+  let finishFirst;
+  const delayed = new Promise(resolve => { finishFirst = resolve; });
+  h.respond(async url => {
+    const id = new URL(url, "http://localhost").searchParams.get("id");
+    const first = id === entries[0].id;
+    if (first) await delayed;
+    return { directory, entry: entries[first ? 0 : 1], evidence: [{ action: "plant",
+      source: { chapter: first ? 1 : 2, quote: first ? "旧信的原句" : "船票的旧稿", status: first ? "verified" : "stale" } }] };
+  });
+  h.api.bindEvents();
+  h.api.renderAudit();
+  const select = h.$("#audit-clue"), body = h.$("#audit-clue-sources");
+  assert.equal(select.value, "旧信");
+  select.value = "船票";
+  await select.listeners.get("change")();
+  finishFirst();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(h.text(body), /船票的旧稿.*正文版本已变化.*尚未记录兑现章节/);
+  assert.doesNotMatch(h.text(body), /旧信的原句/);
+  assert.equal(body.querySelectorAll("button").length, 0);
+});
+
 
 test("an unfinished draft is readable but cannot receive completed-chapter rewrite instructions", async () => {
   const h = harness([{ ...planned(1), source: "draft", status: "draft", has_content: true }]);
@@ -592,12 +622,12 @@ test("project card exports require an idle target while other projects may keep 
     h.$("#active-project-list").append(card);
     h.api.syncDisabledControls();
     const controls = card.querySelectorAll("[data-project-action]").filter((node) => node.dataset.projectAction.startsWith("export-"));
-    assert.equal(controls.length, 2);
+    assert.deepEqual([...controls.map(node => node.dataset.projectAction)].sort(), ["export-bundle", "export-epub", "export-txt"]);
     const blocked = ["running", "background"].includes(project.status) || Boolean(project.backgroundBusy);
     for (const control of controls) {
       assert.equal(control.disabled, blocked, project.path);
       assert.equal(control.dataset.persistentDisabled, String(blocked), project.path);
-      assert.match(control.title, blocked ? /暂停.*操作结束.*导出/ : /导出已完成章节/);
+      assert.match(control.title, blocked ? /暂停.*操作结束.*导出/ : control.dataset.projectAction === "export-bundle" ? /导出作品/ : /导出已完成章节/);
     }
   }
 });
