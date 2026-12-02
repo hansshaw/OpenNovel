@@ -7,17 +7,19 @@ const path = require("node:path");
 const test = require("node:test");
 const { uploadDraft, fileIdentity, createGhRunner } = require("../scripts/upload-release-draft");
 
-function fixture(t, platform = "linux") {
+function fixture(t, platform = "linux", arch = "x64") {
   const desktopDir = fs.mkdtempSync(path.join(os.tmpdir(), "release draft test "));
   t.after(() => fs.rmSync(desktopDir, { recursive: true, force: true }));
   const env = { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "workflow_dispatch", DRAFT_RELEASE_ID: "123", GITHUB_REPOSITORY: "owner/project", GITHUB_SHA: "a".repeat(40), GITHUB_RUN_ID: "456", GH_TOKEN: "secret-token-never-print" };
-  const version = "0.1.3", tag = `v${version}`;
+  const version = platform === "darwin" ? "0.3.0" : "0.1.3";
+  const tag = platform === "darwin" ? `macos-v${version}` : `v${version}`;
   const dist = path.join(desktopDir, "dist"), reportsDir = path.join(dist, "reports");
   fs.mkdirSync(reportsDir, { recursive: true });
   const write = (name, value) => fs.writeFileSync(path.join(reportsDir, name), JSON.stringify(value));
-  fs.writeFileSync(path.join(desktopDir, "package.json"), JSON.stringify({ name: "ainovel-desktop", version }));
+  fs.writeFileSync(path.join(desktopDir, "package.json"), JSON.stringify({ name: "ainovel-desktop", version, build: { appId: "com.ainovel.desktop" } }));
   const names = platform === "win32"
     ? [`ainovel-desktop-${version}-win-x64-setup.exe`, `ainovel-desktop-${version}-win-x64-setup.exe.blockmap`]
+    : platform === "darwin" ? [`ainovel-desktop-${version}-mac-${arch}.dmg`]
     : [`ainovel-desktop-${version}-linux-x86_64.AppImage`, `ainovel-desktop-${version}-linux-amd64.deb`];
   for (const name of names) fs.writeFileSync(path.join(dist, name), `build:${name}`);
   // Old packages and upgrade fixtures must never be selected by a broad glob.
@@ -28,6 +30,21 @@ function fixture(t, platform = "linux") {
     phases: (name === "regression" ? ["initial", "restart", "empty-prepare", "empty-restart"] : ["initial"]).map(phase),
   });
   write("creative-workflow.json", { schemaVersion: 1, suite: "creative-desktop-workflow", ok: true, failures: 0, errors: null, steps: [{ name: "write-and-commit-one-chapter", ok: true }] });
+  if (platform === "darwin") {
+    fs.rmSync(path.join(reportsDir, "regression.json"));
+    for (const suite of ["smoke", "smoke-packaged"]) {
+      const packaged = suite === "smoke-packaged";
+      const phases = ["initial", "restart"].map(name => {
+        const action = name === "initial" ? "create-manual-book-save-chapter-and-back-up-draft" : "reopen-manual-book-recover-draft-and-save-continuation";
+        return { ...phase(name), platform, arch, packaged, steps: ["real-window-preload-and-api", "renderer-security-and-local-model-configuration", action, "process-listener-and-sqlite-clean-exit"].map(name => ({ name, ok: true })) };
+      });
+      write(`${suite}.json`, { schemaVersion: 1, suite: `desktop-${suite}`, ok: true, failures: 0, packaged, phases });
+    }
+    const app = fileIdentity(path.join(dist, names[0])), native = arch === "arm64" ? "arm64" : "x86_64";
+    write("macos-dmg.json", { schemaVersion: 1, suite: "macos-dmg", ok: true, version, arch, filename: names[0],
+      bytes: app.size, sha256: app.digest.slice(7), executableArchitecture: native, sidecarArchitecture: native,
+      bundleIdentifier: "com.ainovel.desktop", minimumSystemVersion: "12.0", signature: "ad-hoc", smokeSource: "app-copied-from-dmg" });
+  }
   if (platform === "win32") for (const name of ["windows-installer-upgrade.json", "windows-public-installer-upgrade.json"]) write(name, {
     schemaVersion: 1, suite: "windows-installer-upgrade", ok: true, cleanup: true, expectedVersion: version, installer: names[0],
     steps: [{ name: "installed-new-version-smoke", ok: true, result: phase("initial") }],
@@ -47,7 +64,7 @@ function fixture(t, platform = "linux") {
   };
   return {
     env, desktopDir, dist, reportsDir, names, calls, write, phase,
-    run: () => uploadDraft({ env, platform, arch: "x64", desktopDir, gh }),
+    run: () => uploadDraft({ env, platform, arch, desktopDir, gh }),
     setRelease: patch => { release = { ...release, ...patch }; }, setTagId: value => { tagId = value; },
     setAssets: value => { assets = value; }, assets: () => assets,
     afterRead: callback => { afterRead = callback; },
@@ -60,9 +77,9 @@ test("only an explicit manual Actions run can start a draft upload", t => {
     assert.throws(f.run);
     assert.equal(f.calls.length, 0, "Invalid authorization must not call GitHub");
   }
-  for (const platform of ["darwin", "freebsd"]) {
+  for (const [platform, arch] of [["freebsd", "x64"], ["darwin", "ia32"], ["win32", "arm64"], ["linux", "arm64"]]) {
     const f = fixture(t);
-    assert.throws(() => uploadDraft({ ...f, platform, arch: "x64", gh: () => assert.fail("GitHub must not be called") }), /Windows and Linux/);
+    assert.throws(() => uploadDraft({ ...f, platform, arch, gh: () => assert.fail("GitHub must not be called") }), /Unsupported native/);
   }
 });
 
@@ -92,6 +109,46 @@ test("published, wrong-ID, wrong-version, wrong-commit and differently resolved 
   const f = fixture(t); f.setTagId(999);
   assert.throws(f.run, /different or published release/);
   assert.equal(f.calls.some(args => args[1] === "upload"), false);
+});
+
+test("native Mac runners attach their DMG and architecture-specific evidence only to the Mac draft", t => {
+  for (const arch of ["arm64", "x64"]) {
+    const f = fixture(t, "darwin", arch), result = f.run();
+    assert.deepEqual(result.uploaded, [`ainovel-desktop-0.3.0-mac-${arch}.dmg`, `desktop-acceptance-macos-${arch}.json`]);
+    const report = JSON.parse(fs.readFileSync(result.reportPath));
+    assert.equal(report.arch, arch);
+    assert.equal(report.platform, "macos");
+    assert.deepEqual(Object.keys(report.reports).sort(), ["creative-workflow.json", "macos-dmg.json", "smoke-packaged.json", "smoke.json"]);
+    assert.equal(f.calls.find(args => args[1] === "upload")[2], "macos-v0.3.0");
+    assert.equal(f.run().skipped.length, 2);
+    const wrong = fixture(t, "darwin", arch);
+    wrong.setRelease({ tag_name: "v0.3.0" });
+    assert.throws(wrong.run, /unpublished draft/);
+    assert.equal(wrong.calls.some(args => args[1] === "upload"), false);
+  }
+});
+
+test("Mac uploads verify the exact mounted bytes, native binaries and two distinct app launches", t => {
+  for (const [file, mutate] of [
+    ["macos-dmg.json", d => { d.sha256 = "0".repeat(64); }],
+    ["macos-dmg.json", d => { d.bytes++; }],
+    ["macos-dmg.json", d => { d.arch = "x64"; }],
+    ["macos-dmg.json", d => { d.sidecarArchitecture = "x86_64"; }],
+    ["macos-dmg.json", d => { d.executableArchitecture = "x86_64"; }],
+    ["macos-dmg.json", d => { d.smokeSource = "local-development"; }],
+    ["smoke-packaged.json", d => { d.phases.pop(); }],
+    ["smoke-packaged.json", d => { d.phases[0].packaged = false; }],
+    ["smoke-packaged.json", d => { d.phases[1].arch = "x64"; }],
+    ["smoke-packaged.json", d => { d.phases[1].steps = [{ name: "started", ok: true }]; }],
+    ["smoke.json", d => { d.phases[0].platform = "linux"; }],
+    ["creative-workflow.json", d => { d.failures = 1; }],
+  ]) {
+    const f = fixture(t, "darwin", "arm64");
+    const data = JSON.parse(fs.readFileSync(path.join(f.reportsDir, file)));
+    mutate(data); f.write(file, data);
+    assert.throws(f.run);
+    assert.equal(f.calls.length, 0);
+  }
 });
 
 test("failed, stale, missing and incomplete acceptance evidence fail before network mutation", t => {

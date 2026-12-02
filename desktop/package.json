@@ -18,6 +18,7 @@
     "dist": "electron-builder --publish never",
     "dist:win": "npm run dist -- --win",
     "dist:linux": "npm run dist -- --linux",
+    "dist:mac": "npm run dist -- --mac",
     "vendor:reader": "node scripts/sync-reader-vendor.js",
     "vendor:check": "node scripts/sync-reader-vendor.js --check"
   },
@@ -46,6 +47,7 @@
       "workspace.js",
       "test-environment.js",
       "scripts/desktop-checks.js",
+      "scripts/macos-project-checks.js",
       "scripts/dynamic-background-checks.js",
       "scripts/chapter-scroll-checks.js",
       "scripts/media-checks.js",
@@ -80,6 +82,12 @@
       "target": [
         "nsis"
       ]
+    },
+    "mac": {
+      "target": ["dmg"],
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "binaries": ["Contents/Resources/bin/ainovel-sidecar"]
     },
     "nsis": {
       "guid": "e8db1337-b330-59d5-a41f-5283be9b2bcf",

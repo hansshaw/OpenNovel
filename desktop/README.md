@@ -71,6 +71,8 @@ xvfb-run -a npm run test:e2e
 npm run dist
 npm run dist:win -- --x64
 npm run dist:linux -- --x64
+npm run dist:mac -- --arm64
+npm run dist:mac -- --x64
 npm run dist -- --dir
 ```
 
@@ -79,6 +81,7 @@ npm run dist -- --dir
 | 系统 | 产物 |
 | --- | --- |
 | Windows | NSIS `.exe` 安装向导，可选择安装位置 |
+| macOS | Apple 芯片 `-mac-arm64.dmg` 和 Intel `-mac-x64.dmg`，各自携带原生 Electron 与 Go 引擎 |
 | Linux | `.AppImage` 与 `.deb` |
 
 打包产物仅包含相应目标的 Go 可执行文件，放在应用 `resources/bin/` 中。建议分别在 Windows 和 Linux 上构建各自安装包；Linux 交叉构建 Windows 安装包需另有 Wine 等构建依赖。
@@ -88,6 +91,8 @@ npm run smoke:packaged
 ```
 
 该命令直接启动未压缩应用目录中的桌面程序，验证随包 Go 进程、界面、SQLite 与退出清理。Linux 无图形会话时加 `xvfb-run -a`。默认报告为 `desktop/dist/reports/smoke-packaged.json`。
+
+macOS 发行验收在对应架构的 Mac 上运行。打包后执行 `bash desktop/scripts/verify-macos-dmg.sh arm64` 或 `bash desktop/scripts/verify-macos-dmg.sh x64`，校验并挂载磁盘映像，从中复制应用后启动，检查本地写作和重开。手动工作流 Desktop acceptance 选择 `draft_platforms=macOS` 可在两台原生 runner 上复现；如需上传，指定与源码提交一致的 `macos-v<版本>` Release 草稿 ID。
 
 基础 CI 在 Windows 和 Linux 执行 Go 测试，并在 Linux 执行桌面界面单元测试。隐藏窗口、打包与安装升级验收只通过 Desktop acceptance 手动触发。为控制 GitHub 存储占用，两个工作流都关闭依赖缓存，不上传 Actions artifacts。维护发布时，可在手动工作流中指定与当前版本、完整提交 SHA 对应的未发布 Release 草稿 ID；验收通过后直接上传安装包及校验报告到该草稿。未指定草稿时只执行验收，运行结束不保留安装包。普通 push、标签和此上传步骤都不会自动发布 Release。
 

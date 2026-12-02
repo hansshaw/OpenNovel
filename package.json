@@ -11,6 +11,7 @@
     "dist": "npm --prefix desktop run dist --",
     "dist:win": "npm --prefix desktop run dist:win --",
     "dist:linux": "npm --prefix desktop run dist:linux --",
+    "dist:mac": "npm --prefix desktop run dist:mac --",
     "android:doctor": "bash mobile/scripts/doctor.sh",
     "android:build": "bash mobile/scripts/build-apk.sh debug",
     "android:release": "bash mobile/scripts/build-apk.sh release && bash mobile/scripts/sign-release.sh"
