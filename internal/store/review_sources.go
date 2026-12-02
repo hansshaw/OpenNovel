@@ -20,7 +20,11 @@ func (s *Store) reviewManuscript(chapter int) reviewManuscript {
 	if err != nil || record == nil {
 		return reviewManuscript{status: "unavailable"}
 	}
-	text, err := s.Drafts.LoadChapterText(chapter)
+	return s.acceptedManuscript(record)
+}
+
+func (s *Store) acceptedManuscript(record *domain.ChapterRecord) reviewManuscript {
+	text, err := s.Drafts.LoadChapterText(record.Chapter)
 	if err != nil || text == "" || !utf8.ValidString(text) {
 		return reviewManuscript{status: "unavailable"}
 	}

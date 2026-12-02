@@ -199,6 +199,70 @@ func TestChapterVersionFailedApplyRollsBackActiveManuscriptAndCounts(t *testing.
 	}
 }
 
+func TestChapterMergeCommitFailuresPreserveHistoryAndAllowRetry(t *testing.T) {
+	const original = "\ufeff原稿\r\n"
+	for _, stage := range []string{"chapters/01.md", "meta/progress.json", "active-version"} {
+		t.Run(stage, func(t *testing.T) {
+			st := NewStore(t.TempDir())
+			for _, err := range []error{st.Init(), st.Progress.Init(1), st.Progress.UpdatePhase(domain.PhaseWriting)} {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			seedVersionChapter(t, st, 1, original)
+			if _, err := st.ChapterVersions.Append(1, "灯", "候选稿", "", "rewrite"); err != nil {
+				t.Fatal(err)
+			}
+			before, err := st.ChapterVersions.io.ReadFile(chapterVersionsPath(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			versionWrites := 0
+			st.ChapterVersions.io.mutationHook = func(path string) error {
+				if path == chapterVersionsPath(1) {
+					versionWrites++
+				}
+				if path == stage || stage == "active-version" && path == chapterVersionsPath(1) && versionWrites == 2 {
+					return errors.New("injected failure")
+				}
+				return nil
+			}
+			write := func() error {
+				_, err := st.ChapterVersions.SaveMerged(1, "灯", "采用了灯光的合并稿", domain.ChapterSourceSHA256(original), "部分采用")
+				return err
+			}
+			if err := write(); err == nil {
+				t.Fatal("expected failure")
+			}
+			after, err := st.ChapterVersions.io.ReadFile(chapterVersionsPath(1))
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatal("failed merge changed version history", err)
+			}
+			body, err := st.Drafts.LoadChapterText(1)
+			if err != nil || body != original {
+				t.Fatal("failed merge changed manuscript", err)
+			}
+			st.ChapterVersions.io.mutationHook = nil
+			if err := write(); err != nil {
+				t.Fatal("retry", err)
+			}
+			history, err := st.ChapterVersions.List(1, "采用了灯光的合并稿")
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, version := range history {
+				if version.Kind == "merge" {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("retry created %d merge versions", count)
+			}
+		})
+	}
+}
+
 func TestChapterVersionSaveRejectsPendingRecoveryTransactions(t *testing.T) {
 	st := NewStore(t.TempDir())
 	for _, err := range []error{st.Init(), st.Progress.Init(1), st.Progress.UpdatePhase(domain.PhaseWriting)} {

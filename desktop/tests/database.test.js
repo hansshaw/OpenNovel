@@ -99,6 +99,8 @@ test("deleteProject removes the project index, session and snapshots", () => {
     });
     database.addEventSnapshot(projectPath, "state", { chapter: 1 });
     database.addEventSnapshot(keptPath, "state", { chapter: 2 });
+    database.setChapterDraft(projectPath, 1, "removed draft");
+    database.setChapterDraft(keptPath, 1, "kept draft");
     database.addEventSnapshot("", "global", { theme: "dark" });
 
     assert.equal(database.deleteProject(projectPath), true);
@@ -107,6 +109,8 @@ test("deleteProject removes the project index, session and snapshots", () => {
       [keptPath],
     );
     assert.equal(database.getClarificationSession(projectPath), null);
+    assert.equal(database.getChapterDraft(projectPath, 1), null);
+    assert.equal(database.getChapterDraft(keptPath, 1), "kept draft");
     assert.ok(database.getClarificationSession(keptPath));
     assert.equal(database.listEventSnapshots(projectPath).length, 0);
     assert.equal(database.listEventSnapshots(keptPath).length, 1);
@@ -140,6 +144,7 @@ test("pruneProjects removes stale projects and preserves active and global data"
         transcript: [{ role: "user", content: projectPath }],
       });
       database.addEventSnapshot(projectPath, "state", { projectPath });
+      database.setChapterDraft(projectPath, 1, projectPath);
     }
     database.addEventSnapshot("", "global", { persisted: true });
 
@@ -150,6 +155,9 @@ test("pruneProjects removes stale projects and preserves active and global data"
     );
     assert.equal(database.getClarificationSession(staleA), null);
     assert.equal(database.getClarificationSession(staleB), null);
+    assert.equal(database.getChapterDraft(staleA, 1), null);
+    assert.equal(database.getChapterDraft(staleB, 1), null);
+    assert.equal(database.getChapterDraft(active, 1), active);
     assert.ok(database.getClarificationSession(active));
     assert.equal(database.listEventSnapshots(staleA).length, 0);
     assert.equal(database.listEventSnapshots(staleB).length, 0);
@@ -165,4 +173,19 @@ test("pruneProjects removes stale projects and preserves active and global data"
     database.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("drafts created before a catalogue refresh survive a stale result and are pruned after deletion", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ainovel-draft-prune-"));
+  const project = path.join(root, "new-book"), marker = path.join(project, "meta", "web-project.json");
+  const database = openDatabase(path.join(root, "desktop.sqlite"));
+  t.after(() => { database.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, "{}");
+  database.setChapterDraft(project, 2, "新建作品的草稿");
+  assert.equal(database.pruneProjects([]), 0);
+  assert.equal(database.getChapterDraft(project, 2), "新建作品的草稿");
+  fs.unlinkSync(marker);
+  assert.equal(database.pruneProjects([]), 1);
+  assert.equal(database.getChapterDraft(project, 2), null);
 });

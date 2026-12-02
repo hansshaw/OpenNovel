@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
@@ -122,6 +123,11 @@ func New(cfg bootstrap.Config, opts Options) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{baseCfg: cfg, cfg: cfg, dir: dir, homeDir: dir, booksDir: root, configPath: configPath, dataDir: dataDir, tempDir: opts.TempDir, ctx: ctx, cancel: cancel, clients: make(map[chan []byte]struct{})}
+	// Private, unpublished directories from a terminated transfer can be
+	// reclaimed once the OS has released their leases.
+	if _, err := openTransferStage(ctx, root, false); err != nil {
+		slog.Warn("未完成迁移的暂存目录暂未清理", "error", err)
+	}
 	s.desktopShutdownToken = opts.DesktopShutdownToken
 	s.desktopSessionToken = opts.DesktopSessionToken
 	s.desktopShutdownRequested = make(chan struct{})
@@ -590,6 +596,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/chapter-rewrites", s.chapterRewrites)
 	mux.HandleFunc("GET /api/chapters/{chapter}/versions", s.chapterVersions)
 	mux.HandleFunc("POST /api/chapters/{chapter}/versions/{version}/apply", s.applyChapterVersion)
+	mux.HandleFunc("POST /api/chapters/{chapter}/versions/{version}/merge", s.chapterMergePreview)
 	mux.HandleFunc("POST /api/export", s.export)
 	mux.HandleFunc("POST /api/manual/projects", s.createManualProject)
 	mux.HandleFunc("POST /api/manual/chapters", s.createManualChapter)
@@ -605,6 +612,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/workspaces", s.workspaces)
 	mux.HandleFunc("POST /api/workspaces", s.switchWorkspace)
 	mux.HandleFunc("POST /api/workspaces/copy", s.copyWorkspace)
+	mux.HandleFunc("GET /api/workspaces/transfer/export", s.exportProjectTransfer)
+	mux.HandleFunc("POST /api/workspaces/transfer/import", s.importProjectTransfer)
 	mux.HandleFunc("GET /api/versions", s.listVersions)
 	mux.HandleFunc("POST /api/versions", s.createVersion)
 	mux.HandleFunc("GET /api/versions/{version}/compare", s.compareVersion)
@@ -625,6 +634,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/style/run", s.runStyleAnalysis)
 	mux.HandleFunc("POST /api/style/delete", s.deleteStyleSource)
 	mux.HandleFunc("GET /api/audit", s.audit)
+	mux.HandleFunc("GET /api/audit/foreshadow", s.foreshadowSources)
 	mux.HandleFunc("POST /api/project", s.updateProject)
 	mux.Handle("/legal/", http.StripPrefix("/legal/", embeddedAssetServer(ainovel.LegalFiles)))
 	mux.Handle("/modules/media/", http.StripPrefix("/modules/media/", embeddedAssetServer(mediaworkspace.Frontend())))
@@ -661,7 +671,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		_, pattern := mux.Handler(r)
 		chapterImageUpload := (pattern == "POST /api/chapters/{chapter}/media" || pattern == "POST /api/reader/import") && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data;")
-		if (r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodPut) && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") && !chapterImageUpload {
+		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		bundleUpload := pattern == "POST /api/workspaces/transfer/import" && (mediaType == "application/octet-stream" || mediaType == "application/zip")
+		if (r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodPut) && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") && !chapterImageUpload && !bundleUpload {
 			fail(w, http.StatusUnsupportedMediaType, "请提交 JSON 数据")
 			return
 		}

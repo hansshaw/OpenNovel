@@ -2,6 +2,8 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
+const { pipeline } = require("node:stream/promises");
 const { assertTrustedSender } = require("./security");
 
 const formats = new Map([
@@ -10,7 +12,33 @@ const formats = new Map([
   ...["png", "jpg", "jpeg", "webp", "gif"].map(format => [format, "保存章节配图"]),
 ]);
 
-function registerExportIPC({ ipcMain, getWindow, getBaseURL, getDocumentsPath, dialog, isSmokeTest = false }) {
+function registerExportIPC({ ipcMain, getWindow, getBaseURL, getDocumentsPath, dialog, fetchBackend, isSmokeTest = false }) {
+  ipcMain.handle("desktop:save-project-bundle", async (event, { directory, filename }) => {
+    const window = getWindow(), baseURL = getBaseURL();
+    assertTrustedSender(event, window, baseURL);
+    if (typeof directory !== "string" || !directory.trim()) throw new Error("请选择要迁移的项目");
+    if (isSmokeTest) return { saved: false, smokeTest: true };
+    const name = String(filename || "").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_");
+    const result = await dialog.showSaveDialog(window, {
+      title: "导出作品迁移包",
+      defaultPath: path.join(getDocumentsPath(), name.endsWith(".ainovel") ? name : "OpenNovel.ainovel"),
+      filters: [{ name: "OpenNovel 作品迁移包", extensions: ["ainovel"] }],
+      properties: ["createDirectory", "showOverwriteConfirmation"],
+    });
+    if (result.canceled || !result.filePath) return { saved: false };
+    const url = new URL("/api/workspaces/transfer/export", baseURL);
+    url.searchParams.set("directory", directory);
+    const response = await fetchBackend(url, { redirect: "error" });
+    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || "生成作品迁移包失败");
+    const temporary = path.join(path.dirname(result.filePath), `.opennovel-${randomUUID()}.tmp`);
+    try {
+      await pipeline(response.body, fs.createWriteStream(temporary, { flags: "wx", mode: 0o600 }));
+      await fs.promises.rename(temporary, result.filePath);
+    } finally {
+      await fs.promises.rm(temporary, { force: true });
+    }
+    return { saved: true, path: result.filePath };
+  });
   ipcMain.handle("desktop:save-export", async (event, payload) => {
     const window = getWindow();
     assertTrustedSender(event, window, getBaseURL());

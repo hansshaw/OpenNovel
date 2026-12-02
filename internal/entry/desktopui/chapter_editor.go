@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -119,7 +120,9 @@ func (s *Server) chapterEditErrorLocked(w http.ResponseWriter, err error) {
 		status = http.StatusConflict
 	} else if errors.Is(err, store.ErrOutlineChapterNotFound) {
 		status = http.StatusNotFound
-	} else if errors.Is(err, store.ErrWorkbenchPlanInvalid) {
+	} else if errors.Is(err, store.ErrChapterVersionNotFound) {
+		status = http.StatusNotFound
+	} else if errors.Is(err, store.ErrWorkbenchPlanInvalid) || errors.Is(err, errChapterMergeInvalid) {
 		status = http.StatusBadRequest
 	}
 	fail(w, status, s.redactLocked(err.Error()))
@@ -138,6 +141,7 @@ func (s *Server) chapterEditor(w http.ResponseWriter, r *http.Request) {
 		CoreEvent, Hook, Content    string
 		Scenes                      []string
 		Setups, Payoffs             *[]string
+		Merge                       *chapterMergeRequest
 	}
 	if r.Method == http.MethodPost {
 		if !readJSONLimit(w, r, &req, maxWorkbenchBodyBytes+(1<<20)) {
@@ -145,6 +149,10 @@ func (s *Server) chapterEditor(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.ExpectedRevision == "" || req.SavePlan == req.SaveContent {
 			fail(w, http.StatusBadRequest, "请先读取章节，并单独保存规划或正文")
+			return
+		}
+		if req.Merge != nil && (!req.SaveContent || req.Content != "" || req.Merge.PreviewHash == "") {
+			fail(w, http.StatusBadRequest, "请先预览勾选的改动，再确认采用")
 			return
 		}
 		if req.SaveContent && (!utf8.ValidString(req.Content) || len(req.Content) > maxWorkbenchBodyBytes) {
@@ -187,7 +195,7 @@ func (s *Server) chapterEditor(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		return
 	}
-	if req.SaveContent && !before.Manual && strings.TrimSpace(req.Content) == "" {
+	if req.SaveContent && req.Merge == nil && !before.Manual && strings.TrimSpace(req.Content) == "" {
 		fail(w, http.StatusBadRequest, "正文须为非空 UTF-8 文本，且不超过 8 MiB")
 		s.mu.Unlock()
 		return
@@ -226,6 +234,18 @@ func (s *Server) chapterEditor(w http.ResponseWriter, r *http.Request) {
 		if current.Revision != req.ExpectedRevision {
 			return errChapterEditChanged
 		}
+		var versionOptions manualChapterVersion
+		if req.Merge != nil {
+			merged, err := prepareChapterMerge(st, current, *req.Merge, false)
+			if err != nil {
+				return err
+			}
+			if merged.PreviewHash != req.Merge.PreviewHash {
+				return fmt.Errorf("%w：勾选结果与预览不符，请重新预览", errChapterEditChanged)
+			}
+			req.Content = merged.Content
+			versionOptions.mergeNote = fmt.Sprintf("逐处采用版本 %d 的 %d 处改动", merged.VersionNumber, len(req.Merge.Selected))
+		}
 		if pending, err := st.Signals.LoadPendingCommit(); err != nil {
 			return err
 		} else if pending != nil {
@@ -259,7 +279,7 @@ func (s *Server) chapterEditor(w http.ResponseWriter, r *http.Request) {
 			} else {
 				body = &req.Content
 			}
-			err = writeManualChapter(st, chapter, *entry, body, false)
+			err = writeManualChapter(st, chapter, *entry, body, false, versionOptions)
 		} else if req.SavePlan {
 			edit := store.WorkbenchChapterPlanEdit{}
 			if req.Title != current.Title {
@@ -284,6 +304,8 @@ func (s *Server) chapterEditor(w http.ResponseWriter, r *http.Request) {
 				edit.Payoffs = req.Payoffs
 			}
 			_, err = st.UpdateWorkbenchChapterPlan(chapter, edit, current.PlanningFingerprint)
+		} else if req.Merge != nil {
+			_, err = st.ChapterVersions.SaveMerged(chapter, current.Title, req.Content, req.Merge.BaseHash, versionOptions.mergeNote)
 		} else {
 			_, err = st.ChapterVersions.SaveManual(chapter, current.Title, req.Content, domain.ChapterContentSHA256(current.Content))
 		}

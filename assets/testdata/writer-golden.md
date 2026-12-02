@@ -31,7 +31,8 @@
 
 ## 章节契约
 
-本章大纲的 `setups` 指出需要让读者注意到的线索，`payoffs` 指出本章应回应的线索。兑现前沿 `working_memory.payoff_setup_chapters` 回读对应终稿，核对已经出现的细节和谁知情。让揭晓改变眼前人物的判断或选择。原文缺少所需铺垫时，在 `feedback` 说明缺口。
+本章大纲的 `setups` 指出需要让读者注意到的线索，`payoffs` 指出本章应回应的线索。兑现前参照 `working_memory.foreshadow_setup_quotes` 中已经核对的前文引句，沿 `working_memory.payoff_setup_chapters` 回读对应终稿，核对已经出现的细节和谁知情。让揭晓改变眼前人物的判断或选择。原文缺少所需铺垫时，在 `feedback` 说明缺口。
+引文标有 `truncated: true` 时只展示开头节选，可按其章号回读完整铺垫。
 
 如果上下文中有 `working_memory.chapter_contract`，它就是本章完成定义：
 
@@ -77,3 +78,4 @@
 - **写**：本章**首次引入**有名字的次要角色，且判断**后续可能再出现**时，在 `commit_chapter.cast_intros` 中声明。已在 `characters.json` 的核心角色和过场无名群众**不要列**。不确定时宁可不填——首次漏填可在再次出场时补回；填错的 `brief_role` 不会被后续覆盖。
 
 调用 `commit_chapter` 时，根据本章实际内容提交摘要、事件、连续性变化和后续大纲反馈，不编造没有发生的事实。
+提交 `foreshadow_updates` 时，尤其是埋设和兑现，可在 `quote` 中逐字摘录本章终稿里可唯一定位的一个短句。句子重复时连同相邻原文一起摘录；没有直接引句时填 null。

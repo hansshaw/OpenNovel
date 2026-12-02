@@ -168,6 +168,76 @@ func (s *Server) audit(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Read the manuscripts for the selected clue only. The overview also serves
+// books with hundreds of chapters, most of which an author will not open.
+func (s *Server) foreshadowSources(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	id := query.Get("id")
+	if strings.TrimSpace(id) == "" {
+		fail(w, http.StatusBadRequest, "请选择伏笔")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if query.Get("directory") != s.dir {
+		fail(w, http.StatusConflict, "项目已切换")
+		return
+	}
+	st := store.NewStore(s.dir)
+	ledger, err := st.World.LoadForeshadowLedger()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "伏笔台账读取失败："+s.redactLocked(err.Error()))
+		return
+	}
+	for _, entry := range ledger {
+		if entry.ID != id {
+			continue
+		}
+		evidence, err := clueSources(st, entry)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "伏笔原文读取失败："+s.redactLocked(err.Error()))
+			return
+		}
+		reply(w, http.StatusOK, map[string]any{"directory": s.dir, "entry": entry, "evidence": evidence})
+		return
+	}
+	fail(w, http.StatusNotFound, "伏笔已变化，请重新读取审计")
+}
+
+func clueSources(st *store.Store, entry domain.ForeshadowEntry) ([]domain.ForeshadowEvidence, error) {
+	evidence := make([]domain.ForeshadowEvidence, 0, 2)
+	var rows []domain.ForeshadowEvidence
+	var lastChapter int
+	for _, stage := range []struct {
+		chapter int
+		action  string
+	}{{entry.PlantedAt, "plant"}, {entry.ResolvedAt, "resolve"}} {
+		if stage.chapter <= 0 {
+			continue
+		}
+		if stage.chapter != lastChapter {
+			var err error
+			rows, err = st.ChapterForeshadowEvidence(stage.chapter)
+			if err != nil {
+				return nil, err
+			}
+			lastChapter = stage.chapter
+		}
+		start := len(evidence)
+		for _, row := range rows {
+			if row.ID == entry.ID && row.Action == stage.action {
+				evidence = append(evidence, row)
+			}
+		}
+		if len(evidence) == start {
+			// Older books can have a ledger entry without its chapter record.
+			evidence = append(evidence, domain.ForeshadowEvidence{ID: entry.ID, Action: stage.action,
+				Source: domain.ReviewSource{Chapter: stage.chapter, Status: "missing"}})
+		}
+	}
+	return evidence, nil
+}
+
 func auditAgentConfig(cfg bootstrap.Config) map[string]any {
 	roles := make(map[string]map[string]any, len(cfg.Roles))
 	for role, rc := range cfg.Roles {

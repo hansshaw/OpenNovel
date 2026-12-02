@@ -26,6 +26,7 @@ func Properties(includeFeedback bool) []schema.Prop {
 		schema.Property("id", schema.String("伏笔 ID")).Required(),
 		schema.Property("action", schema.Enum("操作", "plant", "advance", "resolve")).Required(),
 		schema.Property("description", llmcontract.Nullable(schema.String("plant 描述，其它操作为 null"))).Required(),
+		schema.Property("quote", llmcontract.Nullable(schema.String("从本章终稿逐字摘录一小段可唯一定位本次伏笔动作的原文，无直接引文时为 null"))).Required(),
 	)
 	relationship := schema.Object(
 		schema.Property("character_a", schema.String("角色 A")).Required(),

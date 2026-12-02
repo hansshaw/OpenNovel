@@ -456,6 +456,7 @@ Architect / Editor 各有一套检查点式 prompt（`architect_context.go` / `e
   - checkpoint
   - `previous_tail` 提供前章终稿结尾
   - `payoff_setup_chapters` 给出本章线索兑现对应的前文铺垫章号，供回读核实
+  - `foreshadow_setup_quotes` 给出当前章之前已在正式稿中唯一定位的铺垫原句及章号。本章要兑现的线索优先，最多带入五条，每条最多 200 个字符。旧书或过期引文仍可通过章号回读
   - `following_chapter_opening` 提供紧邻的下章终稿开头，方便修订已完成章节时核对衔接
 
 - `episodic_memory`

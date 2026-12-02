@@ -4,10 +4,25 @@
   window.NovelChapterWorkbench = {
     create({ api, el, button, getContext, getChapters, getFilteredChapters = getChapters, canRewrite, isBusy, setBusy, refresh, repaint, syncRevisions, toast }) {
       const $ = (id) => document.getElementById(id);
-      const comparison = window.NovelChapterComparison.create();
+      const comparison = window.NovelChapterComparison.create({
+        api,
+        onMerged: async result => {
+          if (result.directory !== getContext().directory) return;
+          if (!result.manual && result.syncRequired) projectSync.set(result.directory, true);
+          await refresh();
+          if (result.directory !== getContext().directory || result.chapter !== getContext().chapter) return;
+          await loadEditor({ force: true });
+          await loadVersions({ force: true });
+          toast(result.manual || !result.syncRequired ? "已将所选改动保存为新版本。" : "所选改动已采用，请同步章节事实后继续生成。");
+        },
+      });
       const drafts = new Map(), selections = new Map(), projectSync = new Map();
       const androidDrafts = Boolean(window.ainovelAndroid), pendingBackups = new Map();
-      let backupTimer = 0, backupFailed = false;
+      const desktopDrafts = typeof window.ainovelDesktop?.getChapterDraft === "function" &&
+        typeof window.ainovelDesktop?.setChapterDraft === "function" ? window.ainovelDesktop : null;
+      const persistentDrafts = androidDrafts || Boolean(desktopDrafts);
+      const draftLabel = androidDrafts ? "手机草稿" : "桌面草稿";
+      let backupTimer = 0, backupFailed = false, backupReadFailed = false;
       const fields = { title: "edit-chapter-title", volumeTitle: "edit-volume-title", coreEvent: "edit-core-event", hook: "edit-chapter-hook", scenes: "edit-chapter-scenes", setups: "edit-chapter-setups", payoffs: "edit-chapter-payoffs", content: "edit-chapter-content" };
       let key = "", activeEpoch = -1, generation = 0, current = null, versions = [], selectedVersion = "", currentHash = "";
       let loading = false, loadingVersions = false, saving = false, syncRequired = false, lastVersionsAt = 0;
@@ -35,7 +50,7 @@
         if (!chosen.size) return [];
         return getChapters().filter(chapter => chosen.has(chapter.number) && canRewrite(chapter)).map(chapter => chapter.number).sort((a, b) => a - b);
       };
-      const message = (value) => { $("chapter-editor-status").textContent = value + (backupFailed ? " 手机草稿备份未成功，请及时点击保存正文。" : ""); };
+      const message = (value) => { $("chapter-editor-status").textContent = value + (backupFailed ? ` ${draftLabel}备份未成功，请及时保存已修改的正文或规划。` : ""); };
 
       const backupKey = (draftKey) => "ainovel.android.chapter-draft.v1:" + encodeURIComponent(draftKey);
       const validBackup = (record) => record?.version === 1 && typeof record.revision === "string" && record.value &&
@@ -43,49 +58,67 @@
         Array.isArray(record.value.scenes) && listFields.every((field) => record.value[field] === undefined ||
           (Array.isArray(record.value[field]) && record.value[field].every((item) => typeof item === "string")));
       const draftDirty = (draft) => draft?.loaded && (planValue(draft.value) !== planValue(draft.base) || draft.value.content !== draft.base.content);
+      const backupRecord = draft => draftDirty(draft) ? { version: 1, revision: draft.revision,
+        value: draft.value, recovery: draft.recovery || null, updatedAt: Date.now() } : draft.recovery || null;
 
-      function readBackup(draftKey) {
-        if (!androidDrafts) return null;
-        try {
-          const saved = JSON.parse(window.localStorage.getItem(backupKey(draftKey)) || "null");
-          return validBackup(saved) ? saved : null;
-        } catch (_) { backupFailed = true; return null; }
+      async function readBackup(context) {
+        const pending = pendingBackups.get(contextKey(context));
+        if (pending) return backupRecord(pending);
+        const encoded = desktopDrafts ? await desktopDrafts.getChapterDraft(context.directory, context.chapter)
+          : window.localStorage.getItem(backupKey(contextKey(context)));
+        const saved = JSON.parse(encoded || "null");
+        if (saved && !validBackup(saved)) throw new Error("本机草稿格式无效");
+        return saved;
       }
 
       function flushBackups() {
-        if (!androidDrafts) return;
+        if (!persistentDrafts) return true;
         clearTimeout(backupTimer);
         backupTimer = 0;
+        const wasFailed = backupFailed;
+        let savedCurrentDraft = false;
         for (const [draftKey, draft] of pendingBackups) {
           try {
-            if (draftDirty(draft) || draft.recovery) {
-              window.localStorage.setItem(backupKey(draftKey), JSON.stringify({ version: 1, revision: draft.revision,
-                value: draft.value, recovery: draft.recovery || null, updatedAt: Date.now() }));
-            } else window.localStorage.removeItem(backupKey(draftKey));
+            const snapshot = backupRecord(draft);
+            const record = snapshot ? JSON.stringify(snapshot) : null;
+            if (desktopDrafts) desktopDrafts.setChapterDraft(draft.directory, draft.chapter, record);
+            else if (record === null) window.localStorage.removeItem(backupKey(draftKey));
+            else window.localStorage.setItem(backupKey(draftKey), record);
+            if (draft === current && draftDirty(draft)) savedCurrentDraft = true;
             pendingBackups.delete(draftKey);
           } catch (_) { /* Retain this entry so the next lifecycle flush retries it. */ }
         }
         backupFailed = pendingBackups.size > 0;
-        if (backupFailed) message("手机草稿尚未备份。当前编辑器内容仍保留。");
+        if (backupFailed) message("当前编辑器内容仍保留。");
+        else if (savedCurrentDraft) message("草稿已暂存到本机。写入作品请点击保存正文或规划。");
+        else if (wasFailed) message("本机草稿存储已更新。");
+        $("retry-chapter-draft-backup").classList.toggle("hidden", !backupFailed);
+        return !backupFailed;
       }
 
       function backupDraft(draftKey = key, draft = current) {
-        if (!androidDrafts || !draft?.loaded) return;
+        if (!draft?.loaded) return;
+        draft.editCount = (draft.editCount || 0) + 1;
+        if (!persistentDrafts) return;
         pendingBackups.set(draftKey, draft);
-        clearTimeout(backupTimer);
-        backupTimer = setTimeout(flushBackups, 300);
+        if (!backupTimer) backupTimer = setTimeout(flushBackups, 300);
       }
 
       function resolveBackup(restore) {
         if (!current?.recovery || saving || isBusy()) return;
-        if (restore && draftDirty(current) && !window.confirm("载入手机草稿会替换编辑器内当前未保存的修改，作品的正式内容不会改变。继续载入？")) return;
-        if (!restore && !window.confirm("删除这份旧手机草稿备份？已保存的作品和当前编辑器内容不会改变。")) return;
-        if (restore) current.value = { ...structuredClone(current.base), ...structuredClone(current.recovery.value) };
-        current.recovery = null;
+        if (restore && draftDirty(current) && !window.confirm(`载入${draftLabel}会替换编辑器内当前未保存的修改。继续载入？`)) return;
+        if (!restore && !window.confirm(`删除这份旧${draftLabel}备份？`)) return;
+        const selected = current.recovery;
+        if (restore) current.value = { ...structuredClone(current.base), ...structuredClone(selected.value) };
+        current.recovery = validBackup(selected.recovery) ? selected.recovery : null;
         fillEditor();
         backupDraft();
         flushBackups();
-        message(restore ? "手机草稿已载入编辑器，请核对标题、规划和正文后分别保存。正式内容尚未改变。" : "旧手机草稿备份已删除，当前编辑器内容保持不变。");
+        if (pendingBackups.has(key)) message(restore ? "旧草稿已载入编辑器，请重试更新本机备份。" : "旧草稿备份尚未清除，请重试。");
+        else {
+          const decision = restore ? `${draftLabel}已载入编辑器，请核对标题、规划和正文后分别保存。正式内容尚未改变。` : "已放弃这份旧草稿。";
+          message(decision + (current.recovery ? " 仍有更早的草稿可核对。" : ""));
+        }
         syncDisabled();
       }
 
@@ -103,7 +136,8 @@
 
       function syncDisabled() {
         const context = getContext(), busy = isBusy() || saving;
-        const loaded = Boolean(current?.loaded && context.chapter);
+        const loaded = Boolean(current?.loaded && context.chapter && !backupReadFailed);
+        $("retry-read-chapter-draft").classList.toggle("hidden", !backupReadFailed);
         $("chapter-focus-toggle").disabled = !focusSession && (!loaded || busy || !(current?.hasContent || current?.manual));
         for (const [field, id] of Object.entries(fields)) $(id).disabled = !loaded || busy || (field === "content" ? !(current?.hasContent || current?.manual) : !current?.hasPlan);
         $("save-chapter-plan").disabled = !loaded || !current?.hasPlan || busy || !dirtyPlan();
@@ -401,7 +435,7 @@
           versions = Array.isArray(result.versions) ? result.versions : [];
           const changedContent = currentHash && currentHash !== result.currentContentHash;
           original = versions.find(version => version.active) || (typeof result.currentContent === "string" ? { content: result.currentContent } : null);
-          if (changedContent || !original || !versions.some(version => version.id === selectedVersion && !version.active)) comparison.close();
+          if (changedContent || !original || !versions.some(version => version.id === selectedVersion && !version.active)) comparison.invalidate();
           currentHash = result.currentContentHash || "";
           if (result.syncRequired) projectSync.set(context.directory, true);
           syncRequired = Boolean(projectSync.get(context.directory));
@@ -417,19 +451,38 @@
         }
       }
 
-      async function loadEditor({ force = false } = {}) {
-        const context = { ...getContext() }, token = generation;
-        if (!context.directory || !context.chapter || context.busy || loading || (current?.loaded && (!force || dirtyPlan() || dirtyContent()))) return;
+      async function loadEditor({ force = false, retryBackup = false } = {}) {
+        const context = { ...getContext() }, token = generation, editCount = current?.editCount;
+        if (!context.directory || !context.chapter || context.busy || loading || saving || (backupReadFailed && !retryBackup) ||
+            (current?.loaded && !force)) return;
         loading = true;
         if (!current?.loaded) message("正在读取可编辑内容……");
         try {
           const result = await api(`/api/chapters/${context.chapter}/edit?${new URLSearchParams({ directory: context.directory })}`);
-          if (!valid(context, token)) return;
+          if (!valid(context, token) || saving || current?.editCount !== editCount) return;
           if (result.directory !== context.directory || Number(result.chapter) !== context.chapter) throw new Error("返回的章节不匹配，请刷新重试。");
-          if (current?.loaded && (dirtyPlan() || dirtyContent())) return;
+          // Keep the latest edits in memory even if the official manuscript
+          // changes during this session. Restore them against the new revision
+          // only after the author explicitly selects the recovery entry.
+          const liveBackup = current?.loaded && backupRecord(current);
+          if (liveBackup && result.revision === current.revision) { editorNeedsRefresh = false; return; }
+          let backup = liveBackup, backupReadError = false;
+          if (!backup && persistentDrafts) {
+            try { backup = await readBackup(context); }
+            catch (_) { backupReadError = true; }
+          }
+          if (!valid(context, token) || saving || current?.editCount !== editCount) return;
           const value = editorValues(result);
-          current = { loaded: true, value: structuredClone(value), base: structuredClone(value), revision: result.revision, selectionBaseHash: result.selectionBaseHash, hasContent: Boolean(result.hasContent), manual: Boolean(result.manual), hasPlan: result.hasPlan !== false };
-          const backup = readBackup(key);
+          backupReadFailed = backupReadError;
+          if (backupReadFailed) {
+            if (!current?.loaded) {
+              current = { loaded: false, value };
+              fillEditor();
+            }
+            message(`无法读取${draftLabel}。请重试读取，找回草稿后可继续编辑。`);
+            return;
+          }
+          current = { loaded: true, directory: context.directory, chapter: context.chapter, value: structuredClone(value), base: structuredClone(value), revision: result.revision, selectionBaseHash: result.selectionBaseHash, hasContent: Boolean(result.hasContent), manual: Boolean(result.manual), hasPlan: result.hasPlan !== false };
           if (backup) {
             if (backup.revision === result.revision) {
               current.value = { ...current.value, ...structuredClone(backup.value) };
@@ -437,10 +490,14 @@
             } else current.recovery = backup;
           }
           drafts.set(key, current);
+          if (liveBackup) {
+            backupDraft();
+            flushBackups();
+          }
           editorNeedsRefresh = false;
           fillEditor();
-          message(current.recovery ? "发现旧手机草稿，作品版本已更新；请使用上方按钮决定是否载入核对。" : backup && draftDirty(current)
-            ? "已恢复上次未保存的手机草稿，核对后点击保存。正式内容尚未改变。"
+          message(current.recovery ? `发现旧${draftLabel}，作品版本已更新，请决定是否载入核对。` : backup && draftDirty(current)
+            ? `已恢复上次未保存的${draftLabel}，核对后点击保存。正式内容尚未改变。`
             : current.manual ? "手动创作：可以修改标题、撰写或清空正文。正文每次保存都会保留历史版本。" : "编辑规划后需重新审查并确认，后续生成将使用保存的规划。正文保存会留存原版并采用新版本。");
         } catch (error) {
           if (valid(context, token)) { requestedEvidence = null; editorNeedsRefresh = true; message(`编辑内容读取失败：${error.message}`); }
@@ -455,6 +512,7 @@
           leaveFocus(false);
           key = nextKey;
           activeEpoch = context.epoch;
+          backupReadFailed = false;
           generation++;
           requestedEvidence = locatedEvidence = scopedRewrite = null;
           if ($("selection-dialog").open) $("selection-dialog").close();
@@ -514,9 +572,10 @@
 
       async function saveEdits(savePlan) {
         const context = { ...getContext() }, token = generation;
-        if (isBusy() || saving || !current?.loaded || (savePlan ? !dirtyPlan() : !(current.hasContent || current.manual) || !dirtyContent())) return;
+        if (isBusy() || saving || backupReadFailed || !current?.loaded || (savePlan ? !dirtyPlan() : !(current.hasContent || current.manual) || !dirtyContent())) return;
         const draft = current;
         const submitted = structuredClone(draft.value);
+        let checkConflict = false;
         saving = true;
         setBusy("chapterEdit", true);
         message(savePlan ? "正在保存章节规划……" : "正在保存正文为新版本并采用……");
@@ -554,11 +613,13 @@
             toast(savePlan ? "章节规划已保存" : "正文新版本已保存并采用");
           }
         } catch (error) {
+          checkConflict = error.status === 409;
           if (valid(context, token)) message(`保存失败：${error.message}；未保存修改已保留。`);
         } finally {
           setBusy("chapterEdit", false);
           if (valid(context, token)) { saving = false; syncDisabled(); }
         }
+        if (checkConflict && valid(context, token)) await loadEditor({ force: true });
       }
 
       async function rewrite() {
@@ -640,10 +701,10 @@
         $("chapter-edit-tab").addEventListener("click", () => setEditorMode(true));
         for (const region of ["directory", "reader", "editor", "feedback"]) $("chapter-jump-" + region).addEventListener("click", () => jumpToRegion(region));
         for (const [field, id] of Object.entries(fields)) $(id).addEventListener("input", () => {
-          if (!current?.loaded || saving) return;
+          if (!current?.loaded || saving || backupReadFailed) return;
           current.value[field] = listFields.includes(field) ? $(id).value.split("\n").map((line) => line.trim()).filter(Boolean) : $(id).value;
           backupDraft();
-          message(androidDrafts ? "有未保存修改，手机会备份草稿；正式写入作品请点击保存。" : "有未保存修改；切换章节或项目时会在此工作台保留草稿。");
+          message(persistentDrafts ? "正在本机暂存草稿……" : "有未保存修改，切换章节或项目时会在此工作台保留草稿。");
           syncDisabled();
         });
         $("save-chapter-plan").addEventListener("click", () => saveEdits(true));
@@ -654,14 +715,14 @@
           backupDraft();
           flushBackups();
           fillEditor();
-          message("已恢复为最近读取或保存的内容。");
+          message(pendingBackups.has(key) ? "编辑器已还原，本机旧草稿尚未清除，请重试。" : "已恢复为最近读取或保存的内容。");
           syncDisabled();
           await loadEditor({ force: true });
         });
         $("reload-chapter-versions").addEventListener("click", () => loadVersions({ force: true }));
         $("compare-chapter-version").addEventListener("click", () => {
           const version = versions.find(item => item.id === selectedVersion && !item.active);
-          if (original && version) comparison.open(getContext().chapter, original, version, exactOriginalHash());
+          if (original && version) comparison.open(getContext().chapter, original, version, exactOriginalHash(), getContext().directory);
         });
         $("apply-chapter-version").addEventListener("click", applyVersion);
         $("sync-chapter-revisions").addEventListener("click", syncRevisions);
@@ -679,9 +740,16 @@
         $("rewrite-auto-apply").addEventListener("change", () => { selection().autoApply = Boolean($("rewrite-auto-apply").checked); });
         $("restore-local-chapter-draft").addEventListener("click", () => resolveBackup(true));
         $("discard-local-chapter-draft").addEventListener("click", () => resolveBackup(false));
-        if (androidDrafts) {
+        $("retry-chapter-draft-backup").addEventListener("click", flushBackups);
+        $("retry-read-chapter-draft").addEventListener("click", () => loadEditor({ force: true, retryBackup: true }));
+        if (persistentDrafts) {
           window.addEventListener("pagehide", flushBackups);
-          window.addEventListener("beforeunload", flushBackups);
+          window.addEventListener("beforeunload", event => {
+            if (!flushBackups() && desktopDrafts) {
+              event.preventDefault();
+              event.returnValue = false;
+            }
+          });
           document.addEventListener("visibilitychange", () => { if (document.hidden) flushBackups(); });
         }
       }

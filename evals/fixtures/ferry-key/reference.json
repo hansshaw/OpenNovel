@@ -1,0 +1,16 @@
+{
+  "a": {
+    "verdict": "consistent",
+    "sources": [
+      {"chapter": 3, "quote": "桐生仍不知道备用钥匙藏在哪里。"},
+      {"chapter": 4, "quote": "桐生拆开信，才第一次知道备用钥匙藏在南渡口失物柜的底板下。"}
+    ]
+  },
+  "b": {
+    "verdict": "contradiction",
+    "sources": [
+      {"chapter": 3, "quote": "桐生却已经知道备用钥匙藏在南渡口失物柜的底板下。"},
+      {"chapter": 4, "quote": "桐生拆开信，才第一次知道备用钥匙藏在南渡口失物柜的底板下。"}
+    ]
+  }
+}

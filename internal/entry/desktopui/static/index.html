@@ -174,7 +174,7 @@
           <section class="view hidden" id="view-projects">
             <div class="section-heading">
               <div><p class="muted">每个项目独立保存规划、正文、反馈与运行状态。创作期间可切换项目，原项目会继续运行；也可创建副本分别创作。</p></div>
-              <button class="primary-button" id="create-project" type="button">＋ 新建创作项目</button>
+              <div class="button-row"><button class="secondary-button" id="import-project-bundle" type="button">导入作品迁移包</button><button class="primary-button" id="create-project" type="button">＋ 新建创作项目</button></div>
             </div>
             <section class="panel project-empty hidden" id="project-empty" aria-labelledby="project-empty-title">
               <span class="kicker">YOUR NEXT STORY</span>
@@ -367,9 +367,11 @@
               <section class="panel chapter-editor hidden" id="chapter-editor" aria-labelledby="chapter-editor-title">
                 <h3 id="chapter-editor-title">编辑章节规划与正文</h3>
                 <div class="chapter-draft-recovery hidden" id="chapter-draft-recovery" role="status">
-                  <p>作品已更新，手机上的旧草稿仍保留。可以载入编辑器核对，确认后再保存到作品。</p>
-                  <div class="button-row"><button class="secondary-button" id="restore-local-chapter-draft" type="button">载入手机草稿</button><button class="text-button" id="discard-local-chapter-draft" type="button">删除旧草稿备份</button></div>
+                  <p>作品已更新，可以载入本机保留的旧草稿，核对后再保存到作品。</p>
+                  <div class="button-row"><button class="secondary-button" id="restore-local-chapter-draft" type="button">载入本机草稿</button><button class="text-button" id="discard-local-chapter-draft" type="button">删除旧草稿备份</button></div>
                 </div>
+                <button class="text-button hidden" id="retry-chapter-draft-backup" type="button">重试保存本机草稿</button>
+                <button class="text-button hidden" id="retry-read-chapter-draft" type="button">重新读取本机草稿</button>
                 <div class="chapter-editor-fields" id="chapter-editor-fields" tabindex="0" role="region" aria-label="章节规划与正文编辑，可独立滚动">
                   <p class="hint">正文编辑针对当前正式版，保存会保留原版。未保存修改在切换章节时保留。</p>
                   <details class="chapter-plan-editor" id="chapter-plan-editor"><summary>编辑章节规划与标题</summary>
@@ -464,6 +466,11 @@
               <article class="metric panel"><span>当前状态</span><strong id="audit-ready-state">—</strong><small id="audit-review-verdict">尚无评审</small></article>
             </div>
             <div class="audit-grid">
+              <section class="panel span-two hidden" id="audit-clue-panel">
+                <div class="panel-heading"><h3>伏笔原文</h3></div>
+                <label>选择线索<select id="audit-clue"></select></label>
+                <div id="audit-clue-sources" aria-live="polite"></div>
+              </section>
               <section class="panel span-two"><div class="panel-heading"><div><span class="kicker">CHAPTER RECORD</span><h3>章节接纳记录</h3></div></div><div id="audit-record" class="readable-view"></div></section>
               <section class="panel"><div class="panel-heading"><div><span class="kicker">REVIEW</span><h3>章节评审</h3></div></div><div id="audit-review" class="readable-view"></div></section>
               <section class="panel"><div class="panel-heading"><div><span class="kicker">FACTS</span><h3>事实状态</h3></div></div><div id="audit-world-selection" class="world-rule-preview hidden"></div><div id="audit-facts" class="readable-view"></div></section>
@@ -548,6 +555,13 @@
           <section><h3 id="chapter-compare-before-label"></h3><div id="chapter-compare-before"></div></section>
           <section><h3 id="chapter-compare-after-label"></h3><div id="chapter-compare-after"></div></section>
         </div>
+        <button class="secondary-button" id="start-chapter-merge" type="button">逐处采纳改动</button>
+        <div id="chapter-merge-controls" class="hidden">
+          <label><input id="choose-chapter-change" type="checkbox"> 采纳当前改动</label>
+          <div class="button-row"><button id="preview-chapter-merge" class="secondary-button" type="button">预览所选改动</button><button id="apply-chapter-merge" class="primary-button" type="button" disabled>确认保存为新版本</button></div>
+          <section id="chapter-merge-preview" class="hidden"><h3>合并后的正文</h3><pre id="chapter-merge-content"></pre></section>
+        </div>
+        <p id="chapter-merge-status" class="form-status" role="status"></p>
       </div>
     </dialog>
 
@@ -577,6 +591,15 @@
       </form>
     </dialog>
 
+    <dialog id="project-transfer-dialog" class="dialog" aria-labelledby="project-transfer-title">
+      <form class="dialog-card" id="project-transfer-form">
+        <div class="dialog-heading"><h2 id="project-transfer-title">导入作品迁移包</h2><button class="icon-button" id="close-project-transfer" type="button" aria-label="关闭">×</button></div>
+        <p id="project-transfer-scope"></p>
+        <label id="project-transfer-picker">选择迁移包<input id="project-transfer-file" type="file" accept=".ainovel,.zip,application/octet-stream,application/zip" /></label>
+        <p class="form-status" id="project-transfer-status" role="status" aria-live="polite"></p>
+        <div class="dialog-actions"><button class="secondary-button" id="cancel-project-transfer" type="button">取消</button><button class="primary-button" id="confirm-project-transfer" type="submit">导入为独立作品</button></div>
+      </form>
+    </dialog>
     <dialog id="copy-project-dialog" class="dialog">
       <form class="dialog-card" id="copy-project-form">
         <div class="dialog-heading"><div><span class="kicker">COPY PROJECT</span><h2>创建项目副本</h2></div><button class="icon-button" id="close-copy-project" type="button" aria-label="关闭">×</button></div>

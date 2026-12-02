@@ -701,6 +701,12 @@ async function runDesktopChecks(context) {
       const hostile = '<img src=x onerror="window.__reviewInjected=true">';
       const quote = "日落时分，林舟推开灯塔的门，找到一封未寄出的信。";
       const manuscript = "海涛拍在石阶上。\n".repeat(120) + quote + "\n港口的灯火亮了。".repeat(120);
+      const payoff = "林舟认出了落款处守灯人的笔迹。";
+      function clueRecord(chapter, content, action, excerpt) {
+        const digest = createHash("sha256").update(content).digest("hex");
+        return { version: 1, chapter, revision: 1, origin: "user", content, content_sha256: digest, accepted_at: "2026-01-01T00:00:00Z",
+          facts: { foreshadow_updates: [{ id: "旧信", action, quote: excerpt, quote_content_sha256: digest }] } };
+      }
       const fixtures = {
         "premise.md": "## 灯塔来信\n在海边重建彼此的信任。",
         "meta/compass.json": { ending_direction: "灯塔重新亮起", open_threads: ["找回未寄出的信"], estimated_scale: "一卷" },
@@ -709,9 +715,11 @@ async function runDesktopChecks(context) {
         "world_rules.json": [{ category: "society", rule: `灯塔只在日落后开放。${hostile}`, boundary: "禁止擅自改变开放时间" }, { category: "other", rule: "第二章才公开的灯塔密约", start_chapter: 2 }],
         "layered_outline.json": [{ index: 1, title: "灯塔之卷", theme: "重建信任", final: true, arcs: [{ index: 1, title: "旧信重现", goal: "找到信的主人", chapters: [{ chapter: 1, title: "海风与旧信", core_event: "林舟找到旧信", hook: "信件没有署名", scenes: ["日落前抵达灯塔"], setups: ["未署名的信", "熄灭的灯"] }, { chapter: 2, title: "守灯人的笔迹", core_event: "比对笔迹，认出寄信人", payoffs: ["未署名的信"] }] }] }],
         "chapters/01.md": manuscript,
-        "meta/chapter_records/000001.json": { version: 1, chapter: 1, revision: 1, origin: "user", content: manuscript,
-          content_sha256: createHash("sha256").update(manuscript).digest("hex"), accepted_at: "2026-01-01T00:00:00Z" },
-        "meta/progress.json": { phase: "writing", total_chapters: 1, completed_chapters: [1], current_chapter: 1 },
+        "chapters/02.md": payoff,
+        "meta/chapter_records/000001.json": clueRecord(1, manuscript, "plant", quote),
+        "meta/chapter_records/000002.json": clueRecord(2, payoff, "resolve", payoff),
+        "foreshadow_ledger.json": [{ id: "旧信", description: "未署名的信", planted_at: 1, resolved_at: 2, status: "resolved" }],
+        "meta/progress.json": { phase: "writing", total_chapters: 2, completed_chapters: [1, 2], current_chapter: 2 },
         "reviews/01.json": { chapter: 1, scope: "chapter", verdict: "polish", summary: "## 章节评审\n人物动机明确，需要统一时间。", issues: [{ type: "连续性", severity: "warning", description: "日落前进入灯塔", evidence: quote, suggestion: "调整到日落后", chapters: [1], requires_change: true }], dimensions: [{ dimension: "连续性", score: 80, comment: "需完善时间衔接" }] },
       };
       const contents = Object.fromEntries(Object.entries(fixtures).map(([name, value]) => [name, typeof value === "string" ? value : JSON.stringify(value)]));
@@ -739,7 +747,7 @@ async function runDesktopChecks(context) {
           await run('document.getElementById("plan-foundation-audit").scrollIntoView({ block: "center" })');
           await captureReview("readable-planning.png");
         }
-        await run('document.querySelector("[data-view=audit]").click()');
+        await run('document.getElementById("audit-chapter").value = "1"; document.querySelector("[data-view=audit]").click()');
         await waitForUI('document.getElementById("audit-review").textContent.includes("人物动机明确")', "Chapter audit did not render readable review");
         assert.equal(await run('document.querySelectorAll("#view-audit pre.json-pre").length'), 0);
         assert.equal(await run('document.querySelector("#audit-review .issue-description").textContent'), "日落前进入灯塔");
@@ -771,12 +779,39 @@ async function runDesktopChecks(context) {
         assert.equal(await run('(() => { const f = document.getElementById("edit-chapter-content"); return f.value.slice(f.selectionStart, f.selectionEnd); })()'), "林舟");
         await run('document.getElementById("open-chapter-audit").click()');
         await waitForUI('location.hash === "#audit" && document.getElementById("audit-chapter").value === "1" && document.getElementById("audit-world-selection").textContent.includes("会带入 · 1 条")', "Chapter shortcut did not open the selected chapter’s audit");
+        await waitForUI('document.querySelectorAll("#audit-clue-sources button").length === 2', "Both source quotations should be available");
+        await run('document.querySelectorAll("#audit-clue-sources button")[1].click()');
+        await waitForUI(`(() => { const f = document.getElementById("edit-chapter-content"); return document.activeElement === f && f.value.slice(f.selectionStart, f.selectionEnd) === ${JSON.stringify(payoff)}; })()`, "Payoff did not navigate to its exact chapter and text");
+        await run('(() => { const f = document.getElementById("edit-chapter-content"); f.value += "作者尚未保存的结尾。"; f.dispatchEvent(new Event("input")); })()');
+        await waitForUI(`window.ainovelDesktop.getChapterDraft(${JSON.stringify(created.directory)}, 2).then(raw => JSON.parse(raw)?.value.content.endsWith("作者尚未保存的结尾。"))`, "Draft did not reach the local database");
         for (const [name, content] of Object.entries(contents)) assert.equal(fs.readFileSync(path.join(created.directory, name), "utf8"), content, "Reading reviews must not rewrite project data");
+        const scenario = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
+        fs.writeFileSync(fixturePath, JSON.stringify({ ...scenario, draftProject: created.directory }));
       } finally {
         await api("/api/workspaces", { path: original });
         await new Promise(resolve => { window.webContents.once("did-finish-load", resolve); window.webContents.reload(); });
         await waitForUI(`document.getElementById("current-project-path").title === ${JSON.stringify(original)}`, "Workspace did not return after review checks");
       }
+    });
+    if (phase === "initial") await step("portable-project-import-through-file-picker", async () => {
+      const { draftProject } = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
+      const before = await api("/api/workspaces");
+      const selected = (await api("/api/state")).directory;
+      const run = source => window.webContents.executeJavaScript(source);
+      await run('document.querySelector("[data-view=projects]").click(); document.getElementById("import-project-bundle").click()');
+      await run(`(async () => {
+        const response = await fetch("/api/workspaces/transfer/export?" + new URLSearchParams({ directory: ${JSON.stringify(draftProject)} }));
+        if (!response.ok) throw new Error(await response.text());
+        const files = new DataTransfer();
+        files.items.add(new File([await response.blob()], "OpenNovel.ainovel"));
+        document.getElementById("project-transfer-file").files = files.files;
+        document.getElementById("project-transfer-form").requestSubmit();
+      })()`);
+      await waitForUI('!document.getElementById("project-transfer-dialog").open', "Project import dialog did not finish");
+      assert.equal((await api("/api/state")).directory, selected);
+      const restored = (await api("/api/workspaces")).filter(book => !before.some(other => other.path === book.path));
+      assert.equal(restored.length, 1);
+      assert.deepEqual(fs.readFileSync(path.join(restored[0].path, "chapters/02.md")), fs.readFileSync(path.join(draftProject, "chapters/02.md")));
     });
     const { runMediaChecks } = require("./media-checks");
     await runMediaChecks({ window, options, paths, phase, api, step, waitForUI });
@@ -795,6 +830,25 @@ async function runDesktopChecks(context) {
     database.setSetting("smokeTest", "passed");
   });
   if (options.mode === "regression" && phase === "restart") {
+    await step("recover-draft-after-restart-and-renderer-loss", async () => {
+      const fixture = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
+      const previous = (await api("/api/state")).directory;
+      try {
+        await api("/api/workspaces", { path: fixture.draftProject });
+        await window.loadURL(baseURL + "/#chapters");
+        const draftVisible = 'document.getElementById("edit-chapter-content")?.value.endsWith("作者尚未保存的结尾。")';
+        await waitForUI(draftVisible, "Unsaved chapter was not restored on the second Electron launch");
+        assert.ok(!fs.readFileSync(path.join(fixture.draftProject, "chapters/02.md"), "utf8").includes("作者尚未保存的结尾。"));
+        const rendererGone = new Promise(resolve => window.webContents.once("render-process-gone", resolve));
+        window.webContents.forcefullyCrashRenderer();
+        await rendererGone;
+        await window.loadURL(baseURL + "/#chapters");
+        await waitForUI(draftVisible, "Draft did not survive the loss of the renderer");
+      } finally {
+        await api("/api/workspaces", { path: previous });
+        await window.loadURL(baseURL + "/");
+      }
+    });
     await step("prepare-active-startup-for-graceful-exit", async () => {
       const fixture = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
       await api("/api/workspaces", { path: fixture.copied });

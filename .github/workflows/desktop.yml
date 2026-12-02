@@ -8,6 +8,11 @@ on:
         required: false
         type: string
         default: ''
+      draft_platforms:
+        description: 'Platforms to attach to the requested Release draft'
+        type: choice
+        options: [windows-and-linux, Windows, Linux]
+        default: windows-and-linux
 
 permissions:
   contents: read
@@ -109,7 +114,7 @@ jobs:
             -ExpectedVersion $version `
             -ReportPath desktop/dist/reports/windows-public-installer-upgrade.json
       - name: Upload verified installers to the requested Release draft
-        if: github.event_name == 'workflow_dispatch' && inputs.draft_release_id != ''
+        if: github.event_name == 'workflow_dispatch' && inputs.draft_release_id != '' && (inputs.draft_platforms == 'windows-and-linux' || inputs.draft_platforms == runner.os)
         env:
           GH_TOKEN: ${{ github.token }}
           DRAFT_RELEASE_ID: ${{ inputs.draft_release_id }}

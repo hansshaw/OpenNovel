@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -72,6 +73,16 @@ func selectedStyleIDs(library *stylelibrary.Library, directory string, project p
 	return []string{}, nil
 }
 
+const portableStylePrefix = "packed-"
+
+func referenceLibrary(shared *stylelibrary.Library, directory, id string) (*stylelibrary.Library, string, error) {
+	if rawID, ok := strings.CutPrefix(id, portableStylePrefix); ok {
+		local, err := stylelibrary.OpenSnapshot(filepath.Join(directory, "meta", "portable-styles"))
+		return local, rawID, err
+	}
+	return shared, id, nil
+}
+
 // A Host captures its project directory, never the currently selected view.
 // Context reads use the saved selection afresh, so changing the checkboxes only
 // affects subsequent requests and cannot rewrite completed chapters.
@@ -95,12 +106,17 @@ func (s *Server) styleReferenceProvider(directory string) func() ([]domain.Named
 		var refs []domain.NamedStyleReference
 		var warnings []error
 		for _, id := range ids {
-			entry, err := library.Get(id)
+			source, entryID, err := referenceLibrary(library, directory, id)
+			if err != nil {
+				warnings = append(warnings, err)
+				continue
+			}
+			entry, err := source.Get(entryID)
 			if err != nil {
 				warnings = append(warnings, fmt.Errorf("风格引用 %s 不可用: %w", id, err))
 				continue
 			}
-			target, err := library.Directory(id)
+			target, err := source.Directory(entryID)
 			if err != nil {
 				warnings = append(warnings, err)
 				continue
@@ -160,7 +176,12 @@ func (s *Server) styleReferences(w http.ResponseWriter, r *http.Request) {
 				fail(w, http.StatusBadRequest, "风格引用 ID 无效或重复")
 				return
 			}
-			entry, err := library.Get(id)
+			source, entryID, err := referenceLibrary(library, s.dir, id)
+			if err != nil {
+				s.styleLibraryErrorLocked(w, err)
+				return
+			}
+			entry, err := source.Get(entryID)
 			if err != nil {
 				s.styleLibraryErrorLocked(w, err)
 				return
@@ -211,6 +232,19 @@ func (s *Server) styleReferences(w http.ResponseWriter, r *http.Request) {
 	entries, err := library.List()
 	if err != nil {
 		s.styleLibraryErrorLocked(w, err)
+		return
+	}
+	local, localErr := stylelibrary.OpenSnapshot(filepath.Join(s.dir, "meta", "portable-styles"))
+	if localErr == nil {
+		var embedded []stylelibrary.Entry
+		embedded, localErr = local.List()
+		for _, entry := range embedded {
+			entry.ID = portableStylePrefix + entry.ID
+			entries = append(entries, entry)
+		}
+	}
+	if localErr != nil && !errors.Is(localErr, os.ErrNotExist) {
+		s.styleLibraryErrorLocked(w, localErr)
 		return
 	}
 	if entries == nil {

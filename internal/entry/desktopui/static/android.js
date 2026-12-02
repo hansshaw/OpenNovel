@@ -44,29 +44,53 @@
     else request.resolve({ saved: Boolean(saved) });
   };
   const check = error => { if (error) throw new Error(error); };
+  async function saveChunks(filename, format, chunks) {
+    const id = `export-${Date.now()}-${++serial}`;
+    check(format === "ainovel" ? native.beginProjectExport(id) : native.beginExport(id));
+    try {
+      let sinceYield = 0;
+      for await (const bytes of chunks) {
+        for (let offset = 0; offset < bytes.length; offset += 48 * 1024) {
+          const part = bytes.subarray(offset, offset + 48 * 1024);
+          let binary = "";
+          for (const byte of part) binary += String.fromCharCode(byte);
+          check(native.appendExport(id, btoa(binary)));
+          sinceYield += part.length;
+          if (sinceYield >= 480 * 1024) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            sinceYield = 0;
+          }
+        }
+      }
+      return await new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        try { check(native.finishExport(id, filename, format)); }
+        catch (error) { pending.delete(id); reject(error); }
+      });
+    } catch (error) { native.cancelExport(id); throw error; }
+  }
+
+  async function* readResponse(body) {
+    const reader = body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        yield value;
+      }
+    } finally { try { await reader.cancel(); } finally { reader.releaseLock(); } }
+  }
   window.ainovelDesktop = Object.freeze({
     getAppearance: async () => JSON.parse(storage.getItem("ainovel.appearance.v1") || '{"theme":"original","motion":false}'),
     setAppearance: async value => { storage.setItem("ainovel.appearance.v1", JSON.stringify(value)); return value; },
     saveExport: async ({ filename, format, data }) => {
-      const id = `export-${Date.now()}-${++serial}`;
       const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-      check(native.beginExport(id));
-      try {
-        // Bound every JNI argument; avoid expanding a whole novel into a JS
-        // argument list or a single huge JSON/base64 allocation.
-        for (let offset = 0; offset < bytes.length; offset += 48 * 1024) {
-          const part = bytes.subarray(offset, offset + 48 * 1024);
-          let binary = "";
-          for (let i = 0; i < part.length; i++) binary += String.fromCharCode(part[i]);
-          check(native.appendExport(id, btoa(binary)));
-          if (offset % (480 * 1024) === 0) await new Promise(resolve => setTimeout(resolve, 0));
-        }
-        return await new Promise((resolve, reject) => {
-          pending.set(id, { resolve, reject });
-          try { check(native.finishExport(id, String(filename || "novel.txt"), String(format || "").toLowerCase())); }
-          catch (error) { pending.delete(id); reject(error); }
-        });
-      } catch (error) { native.cancelExport(id); throw error; }
+      return saveChunks(String(filename || "novel.txt"), String(format || "").toLowerCase(), [bytes]);
+    },
+    saveProjectBundle: async ({ directory, filename }) => {
+      const response = await fetch("/api/workspaces/transfer/export?" + new URLSearchParams({ directory }));
+      if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || "生成作品迁移包失败");
+      return saveChunks(filename, "ainovel", readResponse(response.body));
     },
   });
 })();

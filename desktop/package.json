@@ -1,6 +1,6 @@
 {
   "name": "ainovel-desktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "AI 小说创作、手动写作与多格式整本阅读工作台",
   "main": "main.js",
@@ -39,6 +39,7 @@
       "main.js",
       "database.js",
       "appearance-preferences.js",
+      "chapter-drafts.js",
       "export-files.js",
       "security.js",
       "sidecar-lifecycle.js",

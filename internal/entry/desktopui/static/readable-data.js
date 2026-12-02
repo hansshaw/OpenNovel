@@ -24,7 +24,7 @@
     contract: "章节约定", conflict: "冲突", emotion_arc: "情绪变化", notes: "备注", content: "内容", text: "正文",
     reason: "原因", error: "错误信息", event: "事件", time: "故事时间", planted_at: "埋设章节", resolved_at: "回收章节",
     entity: "人物 / 实体", field: "变化项目", old_value: "变化前", new_value: "变化后", motivation: "动机", power: "能力",
-    facts: "章节事实", timeline_events: "时间线事件", foreshadow_updates: "伏笔推进", relationship_changes: "人物关系变化", cast_intros: "新出场人物",
+    facts: "章节事实", timeline_events: "时间线事件", foreshadow_updates: "伏笔推进", quote: "原句", quote_content_sha256: "引文绑定的正文版本", relationship_changes: "人物关系变化", cast_intros: "新出场人物",
     style_delta: "风格变化", origin: "创作来源", revision: "修订版次", accepted_at: "接纳时间",
     action: "行动", decider: "决策者", at: "时间", input_excerpt: "输入摘录", input_truncated: "输入是否已节选",
     checkpoint_seq: "对应检查点", step: "已完成步骤", occurred_at: "完成时间", model: "模型", provider: "连接",
@@ -70,7 +70,7 @@
     decider: { arbiter: "流程裁定助手", architect: "规划助手", editor: "审阅助手" },
     reasoning_effort: { none: "关闭推理", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高" },
   };
-  const metadata = new Set(["id", "seq", "version", "fingerprint", "digest", "content_sha256", "sha256", "checkpoint_seq"]);
+  const metadata = new Set(["id", "seq", "version", "fingerprint", "digest", "content_sha256", "quote_content_sha256", "sha256", "checkpoint_seq"]);
   const keyName = key => String(key).replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
   const label = key => Object.hasOwn(labels, keyName(key)) ? labels[keyName(key)] : String(key).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ");
   const enumText = (key, value) => {

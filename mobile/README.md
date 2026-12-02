@@ -4,11 +4,13 @@
 
 ## 当前状态
 
-当前实现版本为 `0.2.0`（versionCode `3`）。工程具备原生文件选择与导出、手机导航/章节分区、应用私有存储及 Go 内嵌运行时。后台创作与退出行为如下：普通返回可退到后台，活跃模型任务由前台服务和 CPU 唤醒锁保护，从最近任务列表划掉应用则停止任务；手机阅读改为正文优先，阅读工具按需展开。
+当前实现版本为 `0.3.0`（versionCode `4`）。工程具备原生文件选择与导出、手机导航/章节分区、应用私有存储及 Go 内嵌运行时。后台创作与退出行为如下：普通返回可退到后台，活跃模型任务由前台服务和 CPU 唤醒锁保护，从最近任务列表划掉应用则停止任务；手机阅读改为正文优先，阅读工具按需展开。
 
 v0.1.1 已完成三种 ABI 的实际发行构建，v2/v3 签名、ZIP 16 KB 对齐、64 位原生库 LOAD 段 16 KB 对齐检查通过，Android lint 为 0 错误。Go 全量测试、vet、移动桥接/工作台/队列/host 竞态测试、211 项 JavaScript 测试和 5 项 Java 电源保护测试通过。
 
 v0.1.1 的最终签名 APK 在 Android 15 x86_64 模拟器上通过实际触摸阅读菜单、目录选章、滑动、返回书架，以及普通返回继续运行、划掉最近任务取消请求并在重开后不自动重试的检查。通过系统弹窗允许后台运行后，70 秒本地模拟模型的流式请求在切换应用、锁屏并强制 Doze 时完整完成；恢复前已保存结果，结束后唤醒锁释放。这些结果不等于实体手机、厂商省电策略、多小时运行或真实服务商长篇生成验收，详细范围见对应 Release。
+
+v0.3.0 可以在项目中心导入或导出作品迁移包，保存到 Android 系统文件选择器中的位置。章节工作台支持核对伏笔原文和逐处采用候选改动。[Android v0.3.0 发布页](https://github.com/hansshaw/OpenNovel/releases/tag/android-v0.3.0)
 
 v0.2.0 支持纸间和夜读两款静态皮肤、专注写作、人物与本章规则速查和选段改写。APK 与该版本的设备验收记录见 [Android v0.2.0 发布页](https://github.com/hansshaw/OpenNovel/releases/tag/android-v0.2.0)。
 
@@ -128,7 +130,20 @@ AINOVEL_EMULATOR_STAY_ALIVE=1 bash mobile/scripts/start-emulator.sh
 source mobile/scripts/env.sh
 python3 mobile/scripts/android-smoke.py \
   --serial emulator-5554 \
-  --apk output/android/ainovel-android-0.2.0-universal.apk
+  --apk output/android/ainovel-android-0.3.0-universal.apk
+```
+
+要验证桌面与 Android 的往返，可在仓库根目录用下列命令生成一部含旧稿、书签、配图、音频和引用风格的测试作品。手机端通过系统文件选择器导入和导出。最后一条命令将返回的迁移包恢复为新的桌面作品，逐项核对内容并实际恢复旧稿。
+
+```bash
+mkdir -p output/transfer-qa
+OPENNOVEL_TRANSFER_EXPORT="$PWD/output/transfer-qa/desktop.ainovel" \
+  go test -count=1 ./internal/entry/desktopui -run '^TestProjectTransferRoundTrip$'
+python3 mobile/scripts/android-smoke.py --serial emulator-5554 \
+  --apk output/android/ainovel-android-0.3.0-universal.apk \
+  --transfer-in output/transfer-qa/desktop.ainovel --transfer-out output/transfer-qa/android.ainovel
+OPENNOVEL_TRANSFER_RETURN="$PWD/output/transfer-qa/android.ainovel" \
+  go test -count=1 ./internal/entry/desktopui -run '^TestProjectTransferRoundTrip$'
 ```
 
 脚本通过系统无障碍树操作安装后的界面，创建独立测试作品，不清除已有作品，不使用模型密钥；结果、截图和日志保存在 `output/android-smoke/`。测试结束可执行 `adb -s emulator-5554 emu kill` 关闭模拟器。

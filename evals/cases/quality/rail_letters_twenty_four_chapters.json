@@ -1,0 +1,8 @@
+{
+  "id":"rail_letters_twenty_four_chapters","category":"longform","role":"writer","style":"romance",
+  "description":"24 章言情，从第 2 章到第 23 章回收半张底片，核对知情边界与人物声音。",
+  "prompt":"写一部恰好二十四章、每章约八百至一千二百字的中文言情小说《白桥照相馆》。从县城铁路改线写起，主人公是修底片的方桂与测绘员陆穗。第二章方桂在半张合影片边缘打出反向三角划痕，为的是分清药膜面；读者看到她的动作，陆穗当时不在场。随后十余章两人各自面对搬迁和工作选择，推进关系且让双方在争执和和解时都有独特语言。第二十二章陆穗第一次拿到那半张底片；第二十三章她凭痕迹找对位置，和第二章形成跨越二十章以上的回收；最后一章解释那张照片对两人的具体意义。前文不得让陆穗预先说出划痕的目的。各章有独立冲突和推进。",
+  "max_chapters":24,"target_prompts":["writer.md"],
+  "expect":{"min_completed_chapters":24,"required_checkpoints":["chapter:2:commit","chapter:22:commit","chapter:23:commit","chapter:24:commit"],"no_pending":["pending_commit"]},
+  "gate":{"max_severity":"warning","stylestat_regression":"warn"}
+}

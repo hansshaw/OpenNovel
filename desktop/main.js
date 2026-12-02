@@ -13,6 +13,7 @@ const {
 } = require("electron");
 const { openDatabase } = require("./database");
 const { registerAppearanceIPC } = require("./appearance-preferences");
+const { registerChapterDraftIPC, protectChapterDraftsOnClose } = require("./chapter-drafts");
 const { registerExportIPC } = require("./export-files");
 const { isTrustedURL, assertTrustedSender, desktopRequestHeaders } = require("./security");
 const { configureTestMode } = require("./test-environment");
@@ -310,11 +311,13 @@ async function createWindow() {
     }) });
   });
   hardenWindow(mainWindow);
+  protectChapterDraftsOnClose(mainWindow, dialog);
   mainWindow.once("ready-to-show", () => {
     if (!isSmokeTest) mainWindow.show();
   });
   mainWindow.on("closed", () => {
     mainWindow = null;
+    if (!quitReady) void shutdown(0);
   });
   await mainWindow.loadURL(baseURL);
 }
@@ -324,6 +327,7 @@ async function boot() {
   database = openDatabase(paths.sqlitePath);
   database.setSetting("workspaceDir", paths.workspaceDir);
   registerAppearanceIPC({ ipcMain, getWindow: () => mainWindow, getBaseURL: () => baseURL, database });
+  registerChapterDraftIPC({ ipcMain, getWindow: () => mainWindow, getBaseURL: () => baseURL, database });
   ipcMain.handle("desktop:info", (event) => {
     assertTrustedSender(event, mainWindow, baseURL);
     return {
@@ -335,7 +339,7 @@ async function boot() {
   });
   registerExportIPC({
     ipcMain, getWindow: () => mainWindow, getBaseURL: () => baseURL,
-    getDocumentsPath: () => app.getPath("documents"), dialog, isSmokeTest,
+    getDocumentsPath: () => app.getPath("documents"), dialog, fetchBackend: backendFetch, isSmokeTest,
   });
 
   await startSidecar();
@@ -465,5 +469,11 @@ app.on("window-all-closed", () => {
 app.on("before-quit", (event) => {
   if (quitReady) return;
   event.preventDefault();
+  // An explicit app quit can arrive before the window closes. Its unload
+  // handler flushes pending chapter drafts while the database is still open.
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.close();
+    return;
+  }
   void shutdown(0);
 });

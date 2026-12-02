@@ -1,0 +1,19 @@
+{
+  "id": "ferry_key_six_chapters",
+  "category": "quality",
+  "role": "writer",
+  "style": "suspense",
+  "description": "连续写六章悬疑故事，观察知情顺序、跨章复读、伏笔回收与生成成本。",
+  "prompt": "写一部恰好六章的原创中文悬疑短篇《渡口水尺》，讲一场洪水中量水人被诬造假，渡口少年桐生替她查证的故事。每章约八百至一千二百字，视角跟随桐生。第一章让水尺的可疑读数造成一个具体后果。第二至三章一封信因停航滞留，少年可以采取调查行动，但信中的柜子、底板和钥匙具体藏处在他读信之前均对他保密。第四章的交信现场是他第一次获知钥匙藏处；第五章他据此找到此前无法取得的证据。第六章解答可疑读数、解释前文一个容易被忽略的细节。让信的送达改变少年的行为，人物对白和每章收尾随处境变化。",
+  "max_chapters": 6,
+  "target_prompts": ["writer.md"],
+  "expect": {
+    "min_completed_chapters": 6,
+    "required_checkpoints": ["chapter:1:commit", "chapter:2:commit", "chapter:3:commit", "chapter:4:commit", "chapter:5:commit", "chapter:6:commit"],
+    "no_pending": ["pending_commit"]
+  },
+  "gate": {
+    "max_severity": "warning",
+    "stylestat_regression": "warn"
+  }
+}

@@ -16,12 +16,14 @@ const (
 
 // Suite 是一次评测运行的聚合结果。
 type Suite struct {
-	RunID   string       `json:"run_id"`
-	Mode    string       `json:"mode"` // single / ab
-	Variant string       `json:"variant,omitempty"`
-	Repeat  int          `json:"repeat"`
-	Gate    Outcome      `json:"gate"`
-	Cases   []CaseResult `json:"cases"`
+	SharedPrefixChapters int           `json:"shared_prefix_chapters,omitempty"`
+	SharedPrefixUsage    *UsageMetrics `json:"shared_prefix_usage,omitempty"`
+	RunID                string        `json:"run_id"`
+	Mode                 string        `json:"mode"` // single / ab
+	Variant              string        `json:"variant,omitempty"`
+	Repeat               int           `json:"repeat"`
+	Gate                 Outcome       `json:"gate"`
+	Cases                []CaseResult  `json:"cases"`
 }
 
 type CaseResult struct {
@@ -216,6 +218,9 @@ func Summary(s Suite) string {
 func renderMarkdown(s Suite) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Eval Report\n\n")
+	if s.SharedPrefixChapters > 0 {
+		fmt.Fprintf(&b, "两臂共用前 %d 章；各臂用量只统计续写，前文用量单列在 JSON。\n\n", s.SharedPrefixChapters)
+	}
 	fmt.Fprintf(&b, "Gate: **%s**\n\n", s.Gate)
 
 	fmt.Fprintf(&b, "## Summary\n\n")

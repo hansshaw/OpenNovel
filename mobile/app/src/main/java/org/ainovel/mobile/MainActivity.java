@@ -332,7 +332,7 @@ public final class MainActivity extends Activity {
         private String exportId;
         private File pending;
         private FileOutputStream stream;
-        private long bytes;
+        private long bytes, exportLimit;
         private boolean committed;
         private SharedPreferences storage() { return getSharedPreferences("web-storage", MODE_PRIVATE); }
         @JavascriptInterface public String storageGet(String key) { return storage().getString(key, null); }
@@ -345,11 +345,17 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void storageClear() { storage().edit().clear().commit(); }
 
         @JavascriptInterface public synchronized String beginExport(String id) {
+            return startExport(id, 128L * 1024 * 1024);
+        }
+        @JavascriptInterface public synchronized String beginProjectExport(String id) {
+            return startExport(id, 512L * 1024 * 1024);
+        }
+        private String startExport(String id, long sizeLimit) {
             if (exportId != null) return "请先完成当前导出";
             try {
                 pending = File.createTempFile("novel-export-", ".tmp", getCacheDir());
                 stream = new FileOutputStream(pending);
-                exportId = id; bytes = 0; committed = false;
+                exportId = id; bytes = 0; exportLimit = sizeLimit; committed = false;
                 return "";
             } catch (Exception error) { close(); return "无法准备导出文件"; }
         }
@@ -359,7 +365,7 @@ public final class MainActivity extends Activity {
                 if (base64.length() > 96 * 1024) throw new java.io.IOException();
                 byte[] part = Base64.decode(base64, Base64.NO_WRAP);
                 bytes += part.length;
-                if (bytes > 128L * 1024 * 1024) throw new java.io.IOException();
+                if (bytes > exportLimit) throw new java.io.IOException();
                 stream.write(part);
                 return "";
             } catch (Exception error) { close(); return "导出文件过大或存储空间不足"; }
@@ -368,6 +374,7 @@ public final class MainActivity extends Activity {
             if (!id.equals(exportId) || stream == null || committed) return "导出会话已结束";
             String mime = switch (format) {
                 case "txt" -> "text/plain"; case "epub" -> "application/epub+zip"; case "zip" -> "application/zip";
+                case "ainovel" -> "application/octet-stream";
                 case "mp3" -> "audio/mpeg"; case "wav" -> "audio/wav"; case "mp4" -> "video/mp4"; case "png" -> "image/png";
                 case "jpg", "jpeg" -> "image/jpeg"; case "webp" -> "image/webp"; case "gif" -> "image/gif";
                 default -> null;

@@ -35,6 +35,13 @@ const SCHEMA = `
     value TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS chapter_drafts (
+    project_path TEXT NOT NULL,
+    chapter INTEGER NOT NULL,
+    record_json TEXT NOT NULL,
+    PRIMARY KEY (project_path, chapter)
+  );
+
   CREATE TABLE IF NOT EXISTS event_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_path TEXT NOT NULL DEFAULT '',
@@ -185,6 +192,20 @@ class DesktopDatabase {
     return row ? row.value : fallback;
   }
 
+  getChapterDraft(directory, chapter) {
+    return this.db.prepare("SELECT record_json FROM chapter_drafts WHERE project_path = ? AND chapter = ?")
+      .get(directory, chapter)?.record_json ?? null;
+  }
+
+  setChapterDraft(directory, chapter, record) {
+    if (record === null) {
+      this.db.prepare("DELETE FROM chapter_drafts WHERE project_path = ? AND chapter = ?").run(directory, chapter);
+    } else {
+      this.db.prepare(`INSERT INTO chapter_drafts (project_path, chapter, record_json) VALUES (?, ?, ?)
+        ON CONFLICT(project_path, chapter) DO UPDATE SET record_json = excluded.record_json`).run(directory, chapter, record);
+    }
+  }
+
   deleteProject(projectPath) {
     const target = String(projectPath || "");
     if (!target) return false;
@@ -196,6 +217,7 @@ class DesktopDatabase {
       this.db
         .prepare("DELETE FROM clarification_sessions WHERE project_path = ?")
         .run(target);
+      this.db.prepare("DELETE FROM chapter_drafts WHERE project_path = ?").run(target);
       this.db
         .prepare("DELETE FROM event_snapshots WHERE project_path = ?")
         .run(target);
@@ -219,6 +241,8 @@ class DesktopDatabase {
         UNION
         SELECT project_path AS path FROM clarification_sessions
         UNION
+        SELECT project_path AS path FROM chapter_drafts
+        UNION
         SELECT project_path AS path FROM event_snapshots
          WHERE project_path <> ''
       `)
@@ -233,18 +257,22 @@ class DesktopDatabase {
     const deleteSession = this.db.prepare(
       "DELETE FROM clarification_sessions WHERE project_path = ?",
     );
+    const deleteDrafts = this.db.prepare("DELETE FROM chapter_drafts WHERE project_path = ?");
     const deleteSnapshots = this.db.prepare(
       "DELETE FROM event_snapshots WHERE project_path = ?",
     );
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      let removed = 0;
       for (const projectPath of candidates) {
-        deleteProject.run(projectPath);
-        deleteSession.run(projectPath);
-        deleteSnapshots.run(projectPath);
+        let changes = deleteProject.run(projectPath).changes + deleteSession.run(projectPath).changes +
+          deleteSnapshots.run(projectPath).changes;
+        // A project may be created and edited while a catalogue request is in flight.
+        if (!fs.existsSync(path.join(projectPath, "meta", "web-project.json"))) changes += deleteDrafts.run(projectPath).changes;
+        if (changes) removed++;
       }
       this.db.exec("COMMIT");
-      return candidates.length;
+      return removed;
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;

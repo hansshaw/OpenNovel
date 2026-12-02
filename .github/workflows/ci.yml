@@ -82,6 +82,8 @@ jobs:
         run: |
           bash -n scripts/breeze-tts.sh
           python3 scripts/test_breeze_tts.py
+      - name: Long-form blind reading packet and scoring tests
+        run: python3 -m unittest discover -s evals -p 'test_blind_read.py'
       - name: Set up Java
         uses: actions/setup-java@v6
         with:

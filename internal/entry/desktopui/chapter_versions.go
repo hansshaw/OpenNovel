@@ -193,7 +193,7 @@ func (s *Server) applyChapterVersion(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					return err
 				}
-				if err := writeManualChapter(st, chapter, *entry, &version.Content, false, versionID); err != nil {
+				if err := writeManualChapter(st, chapter, *entry, &version.Content, false, manualChapterVersion{activateID: versionID}); err != nil {
 					return err
 				}
 				version.Active = true

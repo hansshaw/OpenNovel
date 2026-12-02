@@ -1,0 +1,8 @@
+{
+  "id":"mountain_vow_six_chapters","category":"quality","role":"writer","style":"fantasy",
+  "description":"六章玄幻。检验有代价的术法、旁观者知情边界和代价在后文的兑现。",
+  "prompt":"写六章各约千字的玄幻短篇。抄碑吏卫照每开一次山门就会失去一段与母亲有关的记忆，开门记录只能由门后的人看到。第一章定下代价；第二章让读者看见第一次损失；第三章同行的小师妹误把遗忘当轻蔑，她只能根据对话和行动判断；第四章她第一次得到门后的开门记录；第五章卫照另寻一条上山的路；第六章再度面对山门，交代已失记忆的后果，并让先前的误解得到一次有代价的回应。写清人物说话方式和身体行动。",
+  "max_chapters":6,"target_prompts":["writer.md"],
+  "expect":{"min_completed_chapters":6,"required_checkpoints":["chapter:1:commit","chapter:4:commit","chapter:6:commit"],"no_pending":["pending_commit"]},
+  "gate":{"max_severity":"warning","stylestat_regression":"warn"}
+}
