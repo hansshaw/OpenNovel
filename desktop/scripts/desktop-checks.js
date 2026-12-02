@@ -115,6 +115,11 @@ async function runDesktopChecks(context) {
     await api("/api/desktop/shutdown", {}, "POST", 403);
   });
 
+  if (options.mode === "smoke" && process.env.AINOVEL_DESKTOP_PROJECT_ROUNDTRIP === "1") {
+    await require("./macos-project-checks").runProjectRoundTrip({ ...context, phase, fixturePath, step, api, waitForUI });
+    return { ...result(), platform: process.platform, arch: process.arch, packaged: app.isPackaged };
+  }
+
   if (phase === "empty-prepare" || phase === "empty-restart") {
     await step(phase === "empty-prepare" ? "delete-all-projects-and-persist-empty-selection" : "restart-remains-empty-without-recreating-default-project", async () => {
       if (phase === "empty-prepare") {

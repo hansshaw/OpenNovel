@@ -12,22 +12,36 @@ const { createTestEnvironment } = require("../test-environment");
 const desktopDir = path.resolve(__dirname, "..");
 const mode = process.argv.includes("--regression") ? "regression" : "smoke";
 const packaged = process.argv.includes("--packaged");
+const projectRoundTrip = mode === "smoke" && (process.platform === "darwin" || process.argv.includes("--project-roundtrip"));
 const suite = `${mode}${packaged ? "-packaged" : ""}`;
 function electronExecutable() {
   if (!packaged) return require("electron");
   const metadata = require("../package.json");
-  const platform = { win32: "win", linux: "linux" }[process.platform];
-  if (!platform) throw new Error("Packaged acceptance supports Windows and Linux only");
+  const dist = path.join(desktopDir, metadata.build.directories.output);
   const archSuffix = process.arch === "x64" ? "" : `-${process.arch}`;
+  if (process.platform === "darwin") {
+    const bundleOption = process.argv.indexOf("--app-bundle");
+    let bundle = path.join(dist, `mac${archSuffix}`, `${metadata.build.productName}.app`);
+    if (bundleOption !== -1) {
+      const installed = process.argv[bundleOption + 1];
+      if (!installed || !path.isAbsolute(installed) || path.extname(installed) !== ".app") {
+        throw new Error("--app-bundle requires the absolute path of an installed macOS .app");
+      }
+      bundle = installed;
+    }
+    return path.join(bundle, "Contents", "MacOS", metadata.build.productName);
+  }
+  const platform = { win32: "win", linux: "linux" }[process.platform];
+  if (!platform) throw new Error(`Unsupported packaged acceptance platform: ${process.platform}`);
   const executable = process.platform === "win32"
     ? `${metadata.build.productName}.exe` : metadata.name;
-  return path.join(desktopDir, metadata.build.directories.output, `${platform}${archSuffix}-unpacked`, executable);
+  return path.join(dist, `${platform}${archSuffix}-unpacked`, executable);
 }
 const reportIndex = process.argv.indexOf("--report");
 if (reportIndex !== -1 && !process.argv[reportIndex + 1]) throw new Error("--report requires a file path");
 const reportPath = path.resolve(reportIndex !== -1
   ? process.argv[reportIndex + 1] : path.join(desktopDir, "dist", "reports", `${suite}.json`));
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "ainovel-desktop-test-"));
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ainovel-desktop-test-")));
 const environment = createTestEnvironment(root);
 const started = Date.now();
 const modelRequests = [];
@@ -118,7 +132,8 @@ async function runElectron(phase, mockURL) {
   const exit = await new Promise((resolve, reject) => {
     electronChild = spawn(electronExecutable(), args, {
       cwd: desktopDir,
-      env: { ...environment.env, AINOVEL_DESKTOP_TEST_PHASE: phase, AINOVEL_DESKTOP_MOCK_URL: mockURL },
+      env: { ...environment.env, AINOVEL_DESKTOP_TEST_PHASE: phase, AINOVEL_DESKTOP_MOCK_URL: mockURL,
+        AINOVEL_DESKTOP_PROJECT_ROUNDTRIP: projectRoundTrip ? "1" : "0" },
       stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
     });
     const timer = setTimeout(() => {
@@ -183,6 +198,10 @@ async function main() {
       report.limitations.push("Confirmation is followed by cancellation of pending startup. Planning, writing, chapter feedback/acceptance and export are not exercised by this desktop scenario; use Go workflow tests as complementary checks.");
     }
     await runElectron("initial", mockURL);
+    if (projectRoundTrip) {
+      await runElectron("restart", mockURL);
+      report.coverage.push("offline project creation", "saved chapter and private draft across application restart", "save continued manuscript");
+    }
     if (mode === "regression") {
       await runElectron("restart", mockURL);
       assert.ok(modelRequests.some((request) => request.stream));

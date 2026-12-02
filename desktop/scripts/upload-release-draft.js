@@ -18,8 +18,11 @@ function validateEnvironment(env, platform, arch) {
   requireValue(/^[a-f0-9]{40}$/.test(env.GITHUB_SHA || ""), "GITHUB_SHA must be the exact 40-character commit SHA");
   requireValue(/^[1-9]\d*$/.test(env.GITHUB_RUN_ID || ""), "GITHUB_RUN_ID is required");
   requireValue(typeof env.GH_TOKEN === "string" && env.GH_TOKEN.trim().length > 0, "GH_TOKEN must be supplied through the environment");
-  requireValue(["win32", "linux"].includes(platform) && arch === "x64", "Draft uploads support the Windows and Linux x64 acceptance jobs only");
-  return { repository: env.GITHUB_REPOSITORY, releaseId: env.DRAFT_RELEASE_ID, commit: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID, platform: platform === "win32" ? "windows" : "linux" };
+  const target = { win32: "windows", linux: "linux", darwin: "macos" }[platform];
+  requireValue(target && (target === "macos" ? ["arm64", "x64"].includes(arch) : arch === "x64"), "Unsupported native acceptance platform or architecture");
+  const identity = { repository: env.GITHUB_REPOSITORY, releaseId: env.DRAFT_RELEASE_ID, commit: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID, platform: target };
+  if (target === "macos") identity.arch = arch;
+  return identity;
 }
 
 function regularFile(filename) {
@@ -50,16 +53,25 @@ function passedSteps(steps, context) {
   requireValue(Array.isArray(steps) && steps.length > 0 && steps.every(step => step?.ok === true && typeof step.name === "string"), `${context}: missing or failed acceptance steps`);
 }
 
-function validateReports(reportsDir, platform, version, installerName) {
+function validateReports(reportsDir, platform, version, installerName, mac = {}) {
   const reports = {};
-  for (const name of ["smoke", "regression", "smoke-packaged"]) {
+  const suites = platform === "macos" ? ["smoke", "smoke-packaged"] : ["smoke", "regression", "smoke-packaged"];
+  for (const name of suites) {
     const file = `${name}.json`, report = readJSON(path.join(reportsDir, file));
     requireValue(report.schemaVersion === 1 && report.suite === `desktop-${name}` && report.ok === true && report.failures === 0 && report.packaged === (name === "smoke-packaged"), `${file}: acceptance did not pass with the expected schema`);
-    const expected = name === "regression" ? ["initial", "restart", "empty-prepare", "empty-restart"] : ["initial"];
+    const expected = name === "regression" ? ["initial", "restart", "empty-prepare", "empty-restart"]
+      : platform === "macos" ? ["initial", "restart"] : ["initial"];
     requireValue(Array.isArray(report.phases) && report.phases.length === expected.length && expected.every(phase => report.phases.filter(item => item.phase === phase).length === 1), `${file}: required acceptance phases are missing`);
     for (const phase of report.phases) {
       requireValue(phase.ok === true && phase.versions?.app === version && phase.sidecarStopped === true && phase.sidecarShutdown?.graceful === true && phase.sidecarShutdown?.forced === false, `${file}: phase failed, has a stale app version, or did not shut down cleanly`);
       passedSteps(phase.steps, `${file}/${phase.phase}`);
+      if (platform === "macos") {
+        requireValue(phase.platform === "darwin" && phase.arch === mac.arch && phase.packaged === report.packaged, `${file}: wrong Electron platform, architecture or package`);
+        const action = phase.phase === "initial" ? "create-manual-book-save-chapter-and-back-up-draft" : "reopen-manual-book-recover-draft-and-save-continuation";
+        for (const step of ["real-window-preload-and-api", "renderer-security-and-local-model-configuration", action, "process-listener-and-sqlite-clean-exit"]) {
+          requireValue(phase.steps.some(item => item.name === step), `${file}/${phase.phase}: missing ${step}`);
+        }
+      }
     }
     reports[file] = report;
   }
@@ -67,6 +79,19 @@ function validateReports(reportsDir, platform, version, installerName) {
   requireValue(creative.schemaVersion === 1 && creative.suite === "creative-desktop-workflow" && creative.ok === true && creative.failures === 0 && !creative.errors?.length, "creative-workflow.json: creative workflow acceptance did not pass");
   passedSteps(creative.steps, "creative-workflow.json");
   reports["creative-workflow.json"] = creative;
+  if (platform === "macos") {
+    const dmg = readJSON(path.join(reportsDir, "macos-dmg.json"));
+    const architecture = mac.arch === "x64" ? "x86_64" : "arm64";
+    requireValue(dmg.schemaVersion === 1 && dmg.suite === "macos-dmg" && dmg.ok === true &&
+      dmg.version === version && dmg.arch === mac.arch && dmg.filename === installerName &&
+      dmg.bytes === mac.installer.size && "sha256:" + dmg.sha256 === mac.installer.digest, "macos-dmg.json: mounted DMG does not match the installer");
+    requireValue(typeof mac.bundleIdentifier === "string" && mac.bundleIdentifier.length > 0 && dmg.bundleIdentifier === mac.bundleIdentifier &&
+      typeof dmg.minimumSystemVersion === "string" && /^\d+(?:\.\d+){0,2}$/.test(dmg.minimumSystemVersion) &&
+      dmg.executableArchitecture === architecture && dmg.sidecarArchitecture === architecture &&
+      ["ad-hoc", "Developer ID Application"].includes(dmg.signature) && dmg.smokeSource === "app-copied-from-dmg",
+      "macos-dmg.json: missing native application, sidecar, signature or installed smoke evidence");
+    reports["macos-dmg.json"] = dmg;
+  }
   if (platform === "windows") {
     for (const file of ["windows-installer-upgrade.json", "windows-public-installer-upgrade.json"]) {
       const report = readJSON(path.join(reportsDir, file));
@@ -90,20 +115,26 @@ function prepareBuild(desktopDir, identity) {
     requireValue(stat.isDirectory() && !stat.isSymbolicLink(), "Build and report directories must be real directories");
   }
   const base = `${metadata.name}-${metadata.version}`;
-  const names = identity.platform === "windows"
-    ? [`${base}-win-x64-setup.exe`, `${base}-win-x64-setup.exe.blockmap`]
-    : [`${base}-linux-x86_64.AppImage`, `${base}-linux-amd64.deb`];
+  const names = {
+    windows: [`${base}-win-x64-setup.exe`, `${base}-win-x64-setup.exe.blockmap`],
+    linux: [`${base}-linux-x86_64.AppImage`, `${base}-linux-amd64.deb`],
+    macos: [`${base}-mac-${identity.arch}.dmg`],
+  }[identity.platform];
   const files = names.map(name => ({ filename: path.join(dist, name), ...fileIdentity(path.join(dist, name)) }));
-  const reports = validateReports(reportDir, identity.platform, metadata.version, names[0]);
+  const reports = validateReports(reportDir, identity.platform, metadata.version, names[0], {
+    arch: identity.arch, installer: files[0], bundleIdentifier: metadata.build?.appId,
+  });
   const acceptance = { schemaVersion: 1, ok: true, ...identity, version: metadata.version, installers: files.map(({ filename, ...file }) => file), reports };
-  const reportPath = path.join(dist, `desktop-acceptance-${identity.platform}.json`);
+  const target = identity.platform === "macos" ? `macos-${identity.arch}` : identity.platform;
+  const reportPath = path.join(dist, `desktop-acceptance-${target}.json`);
   // The generated aggregate is deterministic for identical reports and run ID,
   // so a retry can recognize identical attachments without replacing anything.
   if (fs.existsSync(reportPath)) requireValue(fs.lstatSync(reportPath).isFile() && !fs.lstatSync(reportPath).isSymbolicLink(), "Acceptance aggregate cannot be a link or directory");
   fs.writeFileSync(reportPath, `${JSON.stringify(acceptance, null, 2)}\n`);
   files.push({ filename: reportPath, ...fileIdentity(reportPath) });
   requireValue(files.every(file => !file.filename.includes("#")), "Upload paths cannot contain gh asset label separators");
-  return { version: metadata.version, tag: `v${metadata.version}`, files, reportPath };
+  const tag = identity.platform === "macos" ? `macos-v${metadata.version}` : `v${metadata.version}`;
+  return { version: metadata.version, tag, files, reportPath };
 }
 
 function createGhRunner(env, cwd, spawn = spawnSync) {

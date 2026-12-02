@@ -1,10 +1,10 @@
 # OpenNovel · AI Novel Studio
 
-**面向 Windows、Linux 和 Android 的本地小说创作与阅读工作台。**
+**面向 macOS、Windows、Linux 和 Android 的本地小说创作与阅读工作台。**
 
 从一句灵感开始，与 AI 共创设定、审核目录、分批生成长篇；也可以不配置模型，直接手动写作，或导入已有小说继续编辑和阅读。同一份正文连接章节版本、阅读器、配图、朗读与视频，作品和创作资料保存在本机。
 
-[下载桌面版](https://github.com/hansshaw/OpenNovel/releases/tag/v0.3.0) · [下载 Android APK](https://github.com/hansshaw/OpenNovel/releases/tag/android-v0.3.0) · [界面预览](#界面预览) · [安装与升级](#安装与升级) · [本地开发](#本地开发与验证)
+[下载 macOS 版](https://github.com/hansshaw/OpenNovel/releases/tag/macos-v0.3.0) · [下载 Windows 版](https://github.com/hansshaw/OpenNovel/releases/tag/v0.3.0) · [下载 Android APK](https://github.com/hansshaw/OpenNovel/releases/tag/android-v0.3.0) · [界面预览](#界面预览) · [安装与升级](#安装与升级) · [本地开发](#本地开发与验证)
 
 桌面端和手机端各自独立运行，安装后无需另装 Go、Node.js，也不需要手机连接电脑。手动写作、导入与阅读可离线使用；AI 功能使用你配置的模型服务和 API Key。Android 当前为预览版，作品暂不在设备之间自动同步。
 
@@ -157,9 +157,12 @@
 
 | 平台 | 当前下载 | 安装方式 |
 | --- | --- | --- |
+| macOS | [Apple 芯片 / Intel DMG](https://github.com/hansshaw/OpenNovel/releases/tag/macos-v0.3.0) | 在「关于本机」查看芯片。Apple 芯片选 `arm64`，Intel 选 `x64`。打开 DMG，将 AI Novel Studio 拖入「应用程序」。 |
 | Windows x64 | [桌面 v0.3.0](https://github.com/hansshaw/OpenNovel/releases/tag/v0.3.0) | 下载 `.exe` 安装包，按向导安装，可选择目录。 |
 | Linux x86_64 | [桌面 v0.2.0](https://github.com/hansshaw/OpenNovel/releases/tag/v0.2.0) | 使用 `.AppImage` 或 `.deb`；AppImage 需先赋予执行权限。 |
 | Android 8.0+ | [App v0.3.0](https://github.com/hansshaw/OpenNovel/releases/tag/android-v0.3.0) | 下载通用 APK，在手机打开并按系统提示允许安装。 |
+
+macOS v0.3.0 使用 ad hoc 签名，未经 Apple Developer ID 签名和公证。首次打开时，macOS 可能提示无法验证开发者。每个 DMG 的 SHA-256 与对应架构的验收报告可在发布页核对。[Apple 关于首次打开 App 的说明](https://support.apple.com/zh-cn/102445)
 
 首次使用可在“项目中心”新建纯手动项目，或在“整本阅读”导入已有书籍；使用 AI 共创前，先在“模型与连接设置”中配置文本模型。媒体功能需要对应服务商支持相应接口。
 
