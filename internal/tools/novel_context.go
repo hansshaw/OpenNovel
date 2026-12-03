@@ -41,6 +41,7 @@ type References struct {
 
 // ContextTool 组装当前章节所需上下文。
 type ContextTool struct {
+	smallModelMode         func() bool
 	store                  *store.Store
 	refs                   References
 	rewriteReferences      map[string]string
@@ -124,18 +125,27 @@ func (t *ContextTool) ReadOnly(_ json.RawMessage) bool        { return true }
 func (t *ContextTool) ConcurrencySafe(_ json.RawMessage) bool { return true }
 
 func (t *ContextTool) Schema() map[string]any {
-	return schema.Object(
+	props := []schema.Prop{
 		schema.Property("chapter", schema.Int("章节号。不传则返回进度状态和基础设定（Architect 用）；传入则额外返回该章的写作上下文（Writer/Editor 用）")),
 		schema.Property("volume", schema.Int("长篇 Architect 可选：聚焦读取的卷序号；已展开弧返回章节详情，骨架弧返回规划目标；必须与 arc 同时传入，不能与 chapter 同时使用")),
 		schema.Property("arc", schema.Int("长篇 Architect 可选：聚焦读取的卷内弧序号；已展开弧返回章节详情，骨架弧返回规划目标；必须与 volume 同时传入，不能与 chapter 同时使用")),
-	)
+	}
+	if t.compact() {
+		props = append(props,
+			schema.Property("field", schema.String("读取概览中 available_fields 列出的完整字段；沿用同一 chapter 或 volume/arc")),
+			schema.Property("offset", schema.Int("读取该字段的字符起点，首页为 0，后续使用返回的 next_offset")),
+		)
+	}
+	return schema.Object(props...)
 }
 
 func (t *ContextTool) Execute(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
 	var a struct {
-		Chapter int `json:"chapter"`
-		Volume  int `json:"volume"`
-		Arc     int `json:"arc"`
+		Field   string `json:"field"`
+		Offset  int    `json:"offset"`
+		Chapter int    `json:"chapter"`
+		Volume  int    `json:"volume"`
+		Arc     int    `json:"arc"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return nil, fmt.Errorf("invalid args: %w", err)
@@ -210,6 +220,13 @@ func (t *ContextTool) Execute(_ context.Context, args json.RawMessage) (json.Raw
 
 	// 工具层只做与任务相关的语义选择；上下文体积由各 Worker 按实际模型窗口管理。
 	result["_loading_summary"] = buildLoadingSummary(result, a.Chapter)
+
+	if t.compact() {
+		if a.Chapter > 0 && t.rewriteReferences != nil {
+			return smallRewriteContext(result)
+		}
+		return smallContextView(result, a.Field, a.Offset)
+	}
 
 	data, err := json.Marshal(result)
 	if err != nil {

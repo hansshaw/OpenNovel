@@ -35,3 +35,26 @@ func TestReconfigureModelsRejectsActiveWorkIncludingPausedEngine(t *testing.T) {
 		})
 	}
 }
+
+func TestSmallModelPlannerReadsChapterTargetAtEngineStart(t *testing.T) {
+	h := newSimulationHost(t, "http://127.0.0.1:1/v1", nil)
+	cfg := bootstrap.CloneConfig(h.cfg)
+	cfg.SmallModelMode = true
+	if err := h.ReconfigureModels(cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, ok := h.engine.workers.AgentConfig("architect_long")
+	if !ok || before.MaxTurns >= 240 {
+		t.Fatalf("unexpected initial plan limit %d", before.MaxTurns)
+	}
+	if err := h.recordExplicitBookTarget("请创作一本共 240 章的小说"); err != nil {
+		t.Fatal(err)
+	}
+	if !h.startEngine(nil) {
+		t.Fatal("engine did not start")
+	}
+	after, _ := h.engine.workers.AgentConfig("architect_long")
+	if after.MaxTurns < 240 {
+		t.Fatalf("late project target did not reach batch planner: %d turns", after.MaxTurns)
+	}
+}

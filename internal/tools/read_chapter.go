@@ -15,10 +15,16 @@ import (
 // ReadChapterTool 读取章节原文，让 Agent 能回读自己和前文的文字。
 type ReadChapterTool struct {
 	store *store.Store
+	paged bool
 }
 
 func NewReadChapterTool(store *store.Store) *ReadChapterTool {
 	return &ReadChapterTool{store: store}
+}
+
+func (t ReadChapterTool) WithPaging() *ReadChapterTool {
+	t.paged = true
+	return &t
 }
 
 func (t *ReadChapterTool) Name() string { return "read_chapter" }
@@ -32,14 +38,18 @@ func (t *ReadChapterTool) ReadOnly(_ json.RawMessage) bool        { return true 
 func (t *ReadChapterTool) ConcurrencySafe(_ json.RawMessage) bool { return true }
 
 func (t *ReadChapterTool) Schema() map[string]any {
-	return schema.Object(
+	props := []schema.Prop{
 		schema.Property("chapter", schema.Int("章节号（读单章时必填）")),
 		schema.Property("from", schema.Int("起始章节号（读范围时使用）")),
 		schema.Property("to", schema.Int("结束章节号（读范围时使用）")),
 		schema.Property("source", schema.Enum("来源", "final", "draft")).Required(),
 		schema.Property("character", schema.String("角色名（提取对话片段时使用）")),
 		schema.Property("max_runes", schema.Int("每章最大字符数（范围读取时截取，默认 2000）")),
-	)
+	}
+	if t.paged {
+		props = append(props, schema.Property("offset", schema.Int("单章原文的字符起点；读取下一页时传返回的 next_offset")))
+	}
+	return schema.Object(props...)
 }
 
 func (t *ReadChapterTool) Execute(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
@@ -50,6 +60,7 @@ func (t *ReadChapterTool) Execute(_ context.Context, args json.RawMessage) (json
 		Source    string `json:"source"`
 		Character string `json:"character"`
 		MaxRunes  int    `json:"max_runes"`
+		Offset    int    `json:"offset"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return nil, fmt.Errorf("invalid args: %w", err)
@@ -102,6 +113,12 @@ func (t *ReadChapterTool) Execute(_ context.Context, args json.RawMessage) (json
 		maxRunes := a.MaxRunes
 		if maxRunes <= 0 {
 			maxRunes = 2000
+		}
+		if t.paged {
+			if a.To < a.From || a.To-a.From >= 4 {
+				return nil, fmt.Errorf("范围预览每次限 1–4 章；核对完整原文请用 chapter 和 offset 分页读取")
+			}
+			maxRunes = min(maxRunes, 800)
 		}
 		var load func(int) (string, error)
 		if a.Source == "draft" {
@@ -157,12 +174,24 @@ func (t *ReadChapterTool) Execute(_ context.Context, args json.RawMessage) (json
 		})
 	}
 
-	return json.Marshal(map[string]any{
-		"chapter":    a.Chapter,
-		"source":     a.Source,
-		"content":    content,
-		"word_count": len([]rune(content)),
-	})
+	runes := []rune(content)
+	result := map[string]any{"chapter": a.Chapter, "source": a.Source, "word_count": len(runes), "content": content}
+	if t.paged {
+		if a.Offset < 0 || a.Offset > len(runes) {
+			return nil, fmt.Errorf("offset 必须在 0 到 %d 之间", len(runes))
+		}
+		pageSize := 2400
+		if a.MaxRunes > 0 {
+			pageSize = min(pageSize, a.MaxRunes)
+		}
+		end := a.Offset + min(pageSize, len(runes)-a.Offset)
+		result["content"] = string(runes[a.Offset:end])
+		result["offset"] = a.Offset
+		if end < len(runes) {
+			result["next_offset"] = end
+		}
+	}
+	return json.Marshal(result)
 }
 
 // maxCompletedChapter 返回已完成章节列表中的最大章节号。

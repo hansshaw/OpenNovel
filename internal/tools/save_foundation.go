@@ -18,15 +18,24 @@ import (
 
 // SaveFoundationTool 保存基础设定（premise/outline/characters），Architect 专用。
 type SaveFoundationTool struct {
-	store *store.Store
+	batchedOutline bool
+	store          *store.Store
 }
 
 func NewSaveFoundationTool(store *store.Store) *SaveFoundationTool {
 	return &SaveFoundationTool{store: store}
 }
 
+func (t SaveFoundationTool) WithBatchedOutline() *SaveFoundationTool {
+	t.batchedOutline = true
+	return &t
+}
+
 func (t *SaveFoundationTool) Name() string { return "save_foundation" }
 func (t *SaveFoundationTool) Description() string {
+	if t.batchedOutline {
+		return "保存设定。premise 传 Markdown，characters、world_rules、update_compass 传 JSON。新建或整本替换目录请使用 stage_outline 分批提交。append_volume 或 complete_book 只用于卷末裁定，须提供 reason；complete_book 前需收束所有既有长线。"
+	}
 	return "保存小说基础设定（premise/outline/characters/world_rules/compass 等）。**这是这些设定的持久化入口**：未经工具调用保存的内容不会进入 store，只在消息里输出 Markdown/JSON 等于丢失。type 可选 premise / outline / layered_outline / characters / world_rules / append_volume / update_compass / complete_book。premise 时 content 必须是 Markdown 字符串；其他类型 content 优先直接传 JSON 数组或对象。outline 全量覆盖逐章目录，章号由系统按数组顺序生成，无需提交 chapter；layered_outline 全量覆盖卷弧目录，必须一次提交用户要求范围内的全部卷、全部弧和每弧真实 chapters，不再保存 estimated_chapters 骨架。已有正文时仍可全量覆盖，但 Store 会拒绝删除已完成章节、截掉非空在写草稿所在章或绕过未恢复提交事务；草稿仍在覆盖范围内时保留。append_volume 追加新卷（content 为 VolumeOutline JSON，卷弧序号由系统生成；新卷的每个弧都必须有真实 chapters；顶层带 \"final\": true 即宣告收官卷——全书在该卷收束，所有章节写完后自动完结，无需再调 complete_book）；update_compass 更新终局方向（content 为 StoryCompass JSON）；complete_book 宣告全书完结（content 传空对象 {}，直接推 Phase=Complete；工具会校验：大纲内章节已全部写完、无返工队列、compass 无未收束 open_threads——确认长线已收束须先 update_compass 清空 open_threads 落盘，想提前收束用 append_volume 的 final 收官卷）。append_volume / complete_book 必须带 reason 参数（一句话判定理由，对照完结判定清单，记入裁定审计）。scale 可选，仅允许 short / mid / long。"
 }
 func (t *SaveFoundationTool) Label() string { return "保存设定" }

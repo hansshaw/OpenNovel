@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/hansshaw/OpenNovel/internal/domain"
 )
@@ -140,7 +142,10 @@ func compactFacts(facts []ImportedChapterFacts) string {
 func Synthesize(ctx context.Context, m callModel, bookPrompt, rangePrompt string, w *Workspace, facts []ImportedChapterFacts, budgetBytes, maxTokens int, prof callProfile) (*BookSynthesis, error) {
 	ranges := planFactRanges(facts, budgetBytes)
 	if len(ranges) <= 1 {
-		return synthesizeBook(ctx, m, bookPrompt, compactFacts(facts), len(facts), maxTokens, prof)
+		payload := compactFacts(facts)
+		if !prof.smallModel || budgetBytes <= 0 || len(payload) <= budgetBytes {
+			return synthesizeBook(ctx, m, bookPrompt, payload, len(facts), maxTokens, prof)
+		}
 	}
 	digests := make([]RangeDigest, 0, len(ranges))
 	for ri, r := range ranges {
@@ -154,9 +159,7 @@ func Synthesize(ctx context.Context, m callModel, bookPrompt, rangePrompt string
 			continue
 		}
 		prof.step(ri+1, len(ranges), "区间摘要 %d/%d（第 %d-%d 章）...", ri+1, len(ranges), startCh, endCh)
-		rd, err := callStructured[RangeDigest](ctx, m, rangeContract, rangePrompt, buildRangePayload(rangeFacts), maxTokens, prof, func(d *RangeDigest) error {
-			return validateRangeDigest(d, startCh, endCh, "range digest")
-		})
+		rd, err := summarizeRange(ctx, m, rangePrompt, buildRangePayload(rangeFacts), startCh, endCh, budgetBytes, maxTokens, prof)
 		if err != nil {
 			return nil, fmt.Errorf("range %d-%d 综合：%w", startCh, endCh, err)
 		}
@@ -179,6 +182,22 @@ func Synthesize(ctx context.Context, m callModel, bookPrompt, rangePrompt string
 // 每轮严格减少摘要数量，故必然收敛；单个摘要即便超预算也不再拆（下层已是最小语义单元），
 // 交最终调用，若因此截断由 callStructured 显式报错而非静默溢出。
 func reduceToFit(ctx context.Context, m callModel, rangePrompt string, digests []RangeDigest, budgetBytes, maxTokens int, prof callProfile) ([]RangeDigest, error) {
+	if prof.smallModel && budgetBytes > 0 {
+		// Prior runs may have used a much larger model. Preserve those artifacts
+		// on disk and fold oversized cached evidence into the current budget.
+		digests = slices.Clone(digests)
+		for i, digest := range digests {
+			data, _ := json.Marshal(digest)
+			if len(data) <= budgetBytes/3 {
+				continue
+			}
+			bounded, err := summarizeRange(ctx, m, rangePrompt, string(data), digest.StartChapter, digest.EndChapter, budgetBytes, maxTokens, prof)
+			if err != nil {
+				return nil, err
+			}
+			digests[i] = bounded
+		}
+	}
 	round := 0
 	for len(digests) > 1 {
 		if budgetBytes <= 0 {
@@ -198,9 +217,7 @@ func reduceToFit(ctx context.Context, m callModel, rangePrompt string, digests [
 			startCh, endCh := g[0].StartChapter, g[len(g)-1].EndChapter
 			prof.step(gi+1, len(groups), "归并区间摘要（第 %d 轮 %d/%d，第 %d-%d 章）...",
 				round, gi+1, len(groups), startCh, endCh)
-			rd, err := callStructured[RangeDigest](ctx, m, rangeContract, rangePrompt, buildDigestReducePayload(g), maxTokens, prof, func(d *RangeDigest) error {
-				return validateRangeDigest(d, startCh, endCh, "合并区间")
-			})
+			rd, err := summarizeRange(ctx, m, rangePrompt, buildDigestReducePayload(g), startCh, endCh, budgetBytes, maxTokens, prof)
 			if err != nil {
 				return nil, fmt.Errorf("合并区间 %d-%d：%w", startCh, endCh, err)
 			}
@@ -209,6 +226,53 @@ func reduceToFit(ctx context.Context, m callModel, rangePrompt string, digests [
 		digests = merged
 	}
 	return digests, nil
+}
+
+// Keep the cumulative digest small enough to combine at least two ranges on
+// the next pass. Read oversized evidence to its end, including old cache entries.
+func summarizeRange(ctx context.Context, m callModel, system, evidence string, start, end, budgetBytes, maxTokens int, prof callProfile) (RangeDigest, error) {
+	ask := func(payload string, limit int) (RangeDigest, error) {
+		return callStructured(ctx, m, rangeContract, system, payload, maxTokens, prof, func(d *RangeDigest) error {
+			if err := validateRangeDigest(d, start, end, "range digest"); err != nil {
+				return err
+			}
+			if limit > 0 {
+				data, _ := json.Marshal(d)
+				if len(data) > limit {
+					return fmt.Errorf("请精简各字段，保留关键变化，序列化后的摘要上限为 %d 字节", limit)
+				}
+			}
+			return nil
+		})
+	}
+	if !prof.smallModel || budgetBytes <= 0 {
+		return ask(evidence, 0)
+	}
+	limit := budgetBytes / 3
+	system += fmt.Sprintf("\n分段整理第 %d–%d 章的累计事实。每次只读到一部分，保留既有证据中关键人物、世界规则、伏笔和变化。结果须覆盖同一章号范围，完整 JSON 控制在 %d 字节内。", start, end, limit)
+	var result RangeDigest
+	const separator = "\n新增材料：\n"
+	prefix := ""
+	for len(evidence) > 0 {
+		n := min(len(evidence), budgetBytes-len(prefix)-len(separator))
+		for n > 0 && n < len(evidence) && !utf8.RuneStart(evidence[n]) {
+			n--
+		}
+		if n <= 0 {
+			return RangeDigest{}, fmt.Errorf("当前预算不足以容纳区间摘要和新增材料")
+		}
+		var err error
+		result, err = ask(prefix+separator+evidence[:n], limit)
+		if err != nil {
+			return RangeDigest{}, err
+		}
+		evidence = evidence[n:]
+		if evidence != "" {
+			data, _ := json.Marshal(result)
+			prefix = "此前累计：" + string(data)
+		}
+	}
+	return result, nil
 }
 
 func validateRangeDigest(d *RangeDigest, startChapter, endChapter int, label string) error {

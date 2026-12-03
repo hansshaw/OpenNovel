@@ -793,6 +793,9 @@ func (s *Server) testConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	candidate := bootstrap.CloneConfig(s.baseCfg)
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	if req.SmallModelMode != nil {
+		candidate.SmallModelMode = *req.SmallModelMode
+	}
 	jobDone := make(chan struct{})
 	s.busy, s.job, s.cancelJob, s.jobDone = true, "连接测试", cancel, jobDone
 	s.wg.Add(1)

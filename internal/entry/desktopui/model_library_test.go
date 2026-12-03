@@ -15,6 +15,37 @@ import (
 
 const additionalProviderDraft = `{"name":"secondary","provider":"secondary","model":"fast","type":"openai","api":"chat","base_url":"http://127.0.0.1:2/v1","api_key":"secondary-secret-must-not-leak","models":["fast","careful"],"context_window":64000,"max_output_tokens":8000}`
 
+func TestSmallModelModeSaveAndRestore(t *testing.T) {
+	s := newTestServer(t, true)
+	draft := map[string]any{"name": "local", "model": "test-model", "type": "openai", "base_url": "http://127.0.0.1:1/v1"}
+	originalHost := s.rt
+	for _, value := range []*bool{new(true), nil, new(false)} {
+		if value == nil {
+			delete(draft, "small_model_mode")
+		} else {
+			draft["small_model_mode"] = *value
+		}
+		want := value == nil || *value
+		if w := request(s, "POST", "/api/config", mustJSON(t, draft)); w.Code != http.StatusOK {
+			t.Fatalf("save = %d: %s", w.Code, w.Body.String())
+		}
+		if s.rt != originalHost || s.cfg.SmallModelMode != want {
+			t.Fatalf("mode was not applied to the current project: %v", s.cfg.SmallModelMode)
+		}
+		w := request(s, "GET", "/api/config", "")
+		var view struct {
+			SmallModelMode *bool `json:"small_model_mode"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.SmallModelMode == nil || *view.SmallModelMode != want {
+			t.Fatalf("mode missing or incorrect in config view, err = %v", err)
+		}
+		cfg, err := bootstrap.LoadConfigFile(s.configPath)
+		if err != nil || cfg.SmallModelMode != want {
+			t.Fatalf("persisted mode = %v, error %v", cfg.SmallModelMode, err)
+		}
+	}
+}
+
 func TestSaveModelLibraryDoesNotActivateNewProvider(t *testing.T) {
 	s := newTestServer(t, true)
 	previousHost := s.rt

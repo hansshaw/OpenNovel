@@ -64,6 +64,7 @@ func DefaultRunBudgets() RunBudgets {
 // 让双预算随 context/completion 自然放大、thinking 随能力发送；全零值时回退保守默认，
 // 行为与接入能力前一致。结构化输出不按 provider 能力发 response_format（见 callProfile 注释）。
 type ModelRuntime struct {
+	SmallModelMode  bool
 	ContextTokens   int                     // 输入上下文上限（token）
 	MaxOutputTokens int                     // 单次可见输出上限（token）
 	Thinking        agentcore.ThinkingLevel // 已按能力 resolve；ThinkingAuto("") 表示不显式发送
@@ -71,7 +72,7 @@ type ModelRuntime struct {
 
 // profile 派生本运行时的调用能力选项（thinking）。
 func (rt ModelRuntime) profile() callProfile {
-	return callProfile{thinking: rt.Thinking}
+	return callProfile{thinking: rt.Thinking, smallModel: rt.SmallModelMode}
 }
 
 // Caller 是一个语义函数的模型档位：模型 + 该模型的能力事实（RFC §13.1/§17）。
@@ -97,10 +98,17 @@ func budgetsFromRuntime(rt ModelRuntime) RunBudgets {
 		inTokens = 2000
 	}
 	inBytes := inTokens * bytesPerToken
+	contextMargin := 20
+	if rt.SmallModelMode {
+		// Leave room for the structured schema, unit IDs, continuity ledger and
+		// correction prompt. Short batches also bound time to the first result.
+		inBytes = min(16000, max(512, rt.ContextTokens-out-reserve))
+		contextMargin = 4
+	}
 	return RunBudgets{
 		MaxUnitBytes:         min(inBytes/2, 32000),
 		SegmentChunkBytes:    inBytes,
-		SegmentContextMargin: 20,
+		SegmentContextMargin: contextMargin,
 		SegmentMaxTokens:     out,
 		Analyze: AnalyzeBudget{
 			ContextBytes:     inBytes,

@@ -188,3 +188,45 @@ func TestHostCloseCancelsAndWaitsForIndependentSimulation(t *testing.T) {
 		t.Fatalf("canceled analysis published a profile: %+v %v", profile, err)
 	}
 }
+
+func TestSmallModelStyleAnalysisSendsRepresentativeExcerpts(t *testing.T) {
+	fixture := newSimulationHTTPFixture()
+	close(fixture.releaseAnalysis)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		body := string(raw)
+		if strings.Contains(body, "STYLE_SOURCE_FIXTURE") {
+			if len(raw) > 30000 || !strings.Contains(body, "开场证据") || !strings.Contains(body, "中段证据") || !strings.Contains(body, "结局证据") {
+				t.Error("expected a bounded source request with evidence from all three excerpts")
+			}
+		}
+		r.Body = io.NopCloser(strings.NewReader(body))
+		fixture.ServeHTTP(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+	h := newSimulationHost(t, upstream.URL, nil)
+	cfg := bootstrap.CloneConfig(h.cfg)
+	cfg.SmallModelMode = true
+	fill := strings.Repeat("长篇样例", 12000)
+	if err := os.WriteFile(filepath.Join(cfg.OutputDir, "simulate", "source.md"), []byte("开场证据"+fill+"中段证据"+fill+"结局证据"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	events, err := RunStyleAnalysis(t.Context(), cfg, h.bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last sim.Event
+	for ev := range events {
+		if ev.Err != nil {
+			t.Fatal(ev.Err)
+		}
+		last = ev
+	}
+	if last.Stage != sim.StageDone {
+		t.Fatalf("last stage = %s", last.Stage)
+	}
+}

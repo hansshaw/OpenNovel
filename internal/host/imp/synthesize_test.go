@@ -6,8 +6,10 @@ package imp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/hansshaw/OpenNovel/internal/domain"
 	"github.com/voocel/agentcore"
@@ -205,4 +207,76 @@ func TestSynthesizeDirectWithMock(t *testing.T) {
 		t.Fatalf("组装应成功：%v", err)
 	}
 	_ = agentcore.StopReasonStop
+}
+
+type rangeBudgetModel struct {
+	t        *testing.T
+	budget   int
+	chapters int
+	evidence strings.Builder
+	book     string
+}
+
+func (m *rangeBudgetModel) Generate(ctx context.Context, messages []agentcore.Message, tools []agentcore.ToolSpec, opts ...agentcore.CallOption) (*agentcore.LLMResponse, error) {
+	system, payload := messages[0].TextContent(), messages[1].TextContent()
+	var response string
+	if _, rangeText, ok := strings.Cut(system, "分段整理第 "); ok {
+		if len(payload) > m.budget || !utf8.ValidString(payload) {
+			m.t.Fatalf("invalid range request of %d bytes (budget %d)", len(payload), m.budget)
+		}
+		var start, end int
+		if _, err := fmt.Sscanf(rangeText, "%d–%d 章", &start, &end); err != nil {
+			m.t.Fatal(err)
+		}
+		_, part, ok := strings.Cut(payload, "新增材料：\n")
+		if !ok {
+			m.t.Fatal("missing source material")
+		}
+		m.evidence.WriteString(part)
+		response = rangeDigestJSON(start, end, strings.Repeat("甲", 50))
+	} else {
+		_, m.book, _ = strings.Cut(payload, "\n\n")
+		if len(m.book) > m.budget {
+			m.t.Fatalf("final book received %d bytes of evidence (budget %d)", len(m.book), m.budget)
+		}
+		response = synthesisFixtureJSON(m.chapters, storyOpen)
+	}
+	mock := &mockModel{responses: []string{response}}
+	return mock.Generate(ctx, messages, tools, opts...)
+}
+
+func TestSmallModelSynthesisBoundsOversizedFactsAndCachedDigests(t *testing.T) {
+	for _, n := range []int{1, 7} {
+		t.Run(itoa(n), func(t *testing.T) {
+			const budget = 1024
+			facts := factsN(n)
+			w := &Workspace{dir: t.TempDir()}
+			var sources []string
+			for i := range facts {
+				facts[i].Summary = strings.Repeat("事", 600) + fmt.Sprintf("终点%d", i+1)
+				source := compactFact(facts[i])
+				if n > 1 {
+					cached := RangeDigest{StartChapter: i + 1, EndChapter: i + 1, Plot: facts[i].Summary + "来自旧缓存"}
+					if err := writeArtifact(w, rangeDigestPath(i+1, i+1), rangeInputDigest(facts[i:i+1]), cached); err != nil {
+						t.Fatal(err)
+					}
+					source = string(mustJSON(t, cached))
+				}
+				sources = append(sources, source)
+			}
+			m := &rangeBudgetModel{t: t, budget: budget, chapters: n}
+			if _, err := Synthesize(t.Context(), m, "book", "range", w, facts, budget, 4096, callProfile{smallModel: true}); err != nil {
+				t.Fatal(err)
+			}
+			for _, source := range sources {
+				if !strings.Contains(m.evidence.String(), source) {
+					t.Fatal("part of an oversized fact or imported cached digest was skipped")
+				}
+			}
+			var final []RangeDigest
+			if err := json.Unmarshal([]byte(m.book), &final); err != nil || len(final) == 0 || final[0].StartChapter != 1 || final[len(final)-1].EndChapter != n {
+				t.Fatalf("incomplete coverage in final book evidence: %s", m.book)
+			}
+		})
+	}
 }

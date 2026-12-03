@@ -81,7 +81,7 @@ const semanticCorrection = "上面的 JSON 结构合法但字段取值未通过�
 
 // Execute 统一完成协议选择、提示词准备、请求重试、停止原因分类、Schema/DTO
 // 解码和业务反馈自愈。prompt 模式的格式/Schema 错误以及两种模式的业务错误会
-// 持续反馈给模型，直到成功或 context 结束；原生契约违约会立即暴露。
+// 持续反馈给模型，直到成功或 context 结束；小模型最多修正两次，原生契约违约会立即暴露。
 func Execute[T any](ctx context.Context, model llmretry.Generator, req Request[T]) (T, error) {
 	var zero T
 	if model == nil {
@@ -103,6 +103,8 @@ func Execute[T any](ctx context.Context, model llmretry.Generator, req Request[T
 	}
 	options := append(schemaOptions, req.Options...)
 	native := resolution.Mode == ModeNativeJSONSchema
+	profile, ok := model.(interface{ SmallModelMode() bool })
+	smallModel := ok && profile.SmallModelMode()
 
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -171,6 +173,9 @@ func Execute[T any](ctx context.Context, model llmretry.Generator, req Request[T
 		if native && layer != "semantic" {
 			return zero, &Failure{Kind: FailureContract, Contract: req.Contract.Name, Raw: raw, Err: fmt.Errorf("原生 schema 契约违约: %w", cause)}
 		}
+		if smallModel && attempt >= 3 {
+			return zero, &Failure{Kind: FailureContract, Contract: req.Contract.Name, Raw: raw, Err: fmt.Errorf("小模型连续 %d 次未通过输出校验：%w", attempt, cause)}
+		}
 		correction := Correction{Attempt: attempt, Layer: layer, Mode: resolution.Mode, Raw: raw, Err: cause}
 		if req.Hooks.Correction != nil {
 			req.Hooks.Correction(correction)
@@ -178,6 +183,14 @@ func Execute[T any](ctx context.Context, model llmretry.Generator, req Request[T
 		hint := promptCorrection
 		if layer == "semantic" {
 			hint = semanticCorrection
+		}
+		if smallModel {
+			// Start from the source on each correction. Replaying complete invalid
+			// responses quickly crowds out the schema and the original evidence.
+			detail := []rune(cause.Error())
+			detail = detail[:min(len(detail), 512)]
+			messages = []agentcore.Message{messages[0], agentcore.UserMsg(req.Payload + "\n\n请重新根据以上原始材料生成完整 JSON。上次校验错误：" + string(detail))}
+			continue
 		}
 		messages = append(messages,
 			agentcore.Message{Role: agentcore.RoleAssistant, Content: []agentcore.ContentBlock{agentcore.TextBlock(raw)}},

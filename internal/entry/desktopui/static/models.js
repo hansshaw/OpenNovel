@@ -65,6 +65,7 @@
         api: data.api,
         base_url: data.base_url.trim(),
         api_key: data.api_key,
+        small_model_mode: data.small_model_mode === "small",
         context_window: limitValue(data.context_window),
         max_output_tokens: limitValue(data.max_output_tokens),
       };
@@ -92,6 +93,7 @@
       registry: "内置注册表",
       legacy_global: "旧版全局配置",
       context_window_cap: "上下文窗口上限",
+      small_model_mode: "小模型模式",
       upstream: "上游声明",
       unknown: "上游未声明",
       default: "未验证默认值",
@@ -217,6 +219,7 @@
 
     function openSettings() {
       const selected = state.config?.provider || state.config?.providers?.[0]?.name || "";
+      $("#config-form").elements.small_model_mode.value = state.config?.small_model_mode ? "small" : "default";
       renderSavedProviders(selected);
       fillProviderForm(selected);
       const dialog = $("#settings-dialog");
@@ -305,7 +308,7 @@
       const revision = state.settingsRevision;
       const status = $("#config-status");
       setSettingsBusy(true);
-      status.textContent = "正在保存模型库……";
+      status.textContent = "正在保存文本设置……";
       try {
         const result = await api("/api/config", {
           method: "POST",
@@ -321,7 +324,7 @@
           toast(status.textContent, "error");
         } else {
           status.textContent = `模型配置已保存。可选择已保存模型继续修改；默认模型在窗口顶部单独切换。${warning}`;
-          toast(warning ? `模型库已保存。${warning}` : "模型库已保存");
+          toast(warning ? `文本设置已保存。${warning}` : "文本设置已保存");
         }
       } catch (error) {
         if (revision === state.settingsRevision) status.textContent = error.message;

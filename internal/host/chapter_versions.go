@@ -12,6 +12,7 @@ import (
 	"github.com/hansshaw/OpenNovel/internal/bootstrap"
 	"github.com/hansshaw/OpenNovel/internal/domain"
 	"github.com/hansshaw/OpenNovel/internal/tools"
+	"github.com/hansshaw/OpenNovel/internal/utils"
 	"github.com/voocel/agentcore"
 )
 
@@ -161,7 +162,7 @@ func (h *Host) rewriteWorkbenchChapters(ctx context.Context, chapters []int, ins
 	}); err != nil {
 		return nil, err
 	}
-	contextTool := tools.NewContextTool(h.store, h.bundle.References, h.cfg.Style, h.styleStats, h.cfg.StyleReferenceProfiles).WithRewriteReferences(h.bundle.CandidateRewriteReferences())
+	contextTool := tools.NewContextTool(h.store, h.bundle.References, h.cfg.Style, h.styleStats, h.cfg.StyleReferenceProfiles).WithRewriteReferences(h.bundle.CandidateRewriteReferences()).WithSmallModelMode(h.models.SmallModelMode)
 	model := h.models.ForRoleWithFailover("writer", nil)
 	provider, name, _ := h.models.CurrentSelection("writer")
 	maxTokens, _ := h.cfg.ResolveMaxOutputTokens(provider, name)
@@ -206,10 +207,6 @@ func (h *Host) rewriteWorkbenchChapters(ctx context.Context, chapters []int, ins
 		} else {
 			request["original_content"] = content
 		}
-		payload, err := json.Marshal(request)
-		if err != nil {
-			return versions, err
-		}
 		if h.bundle.Voice != "" {
 			system += "\n\n写作标准：\n" + h.bundle.Voice
 		}
@@ -220,25 +217,18 @@ func (h *Host) rewriteWorkbenchChapters(ctx context.Context, chapters []int, ins
 			system += "\n\n项目作者指令：\n" + directive
 		}
 		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Agent: "writer", Summary: fmt.Sprintf("正在生成第 %d 章重写候选（原稿保留）", chapter)})
-		message, err := streamChapterCandidate(bootstrap.WithModelRequestAgent(ctx, "writer"), model, []agentcore.Message{agentcore.SystemMsg(system), agentcore.UserMsg(string(payload))}, h.emitDelta, agentcore.WithMaxTokens(maxTokens))
+		text, err := h.generateChapterRewrite(ctx, model, system, instruction, request, selectedInput, content, maxTokens)
 		if err != nil {
 			return versions, fmt.Errorf("第 %d 章重写失败（原稿保留）: %w", chapter, err)
-		}
-		if h.usage != nil {
-			h.usage.Record("writer", instruction, message)
 		}
 		if err := ctx.Err(); err != nil {
 			return versions, err
 		}
 		var version domain.ChapterVersion
 		if selection == nil {
-			version, err = h.store.ChapterVersions.Append(chapter, title, message.TextContent(), instruction, "rewrite")
+			version, err = h.store.ChapterVersions.Append(chapter, title, text, instruction, "rewrite")
 		} else {
-			var replacement map[string]*string
-			if err := json.Unmarshal([]byte(message.TextContent()), &replacement); err != nil || len(replacement) != 1 || replacement["replacement"] == nil {
-				return versions, fmt.Errorf("模型未返回有效的选区替换内容，请重新提交")
-			}
-			version, err = h.store.ChapterVersions.AppendSelection(*selection, title, *replacement["replacement"], instruction)
+			version, err = h.store.ChapterVersions.AppendSelection(*selection, title, text, instruction)
 		}
 		if err != nil {
 			return versions, err
@@ -259,6 +249,72 @@ func (h *Host) rewriteWorkbenchChapters(ctx context.Context, chapters []int, ins
 		}
 	}
 	return versions, nil
+}
+
+// Large rewrites are assembled in memory. Storage only sees a candidate once
+// every part has completed and each selection replacement has been decoded.
+func (h *Host) generateChapterRewrite(ctx context.Context, model agentcore.ChatModel, system, instruction string, request map[string]any, selection map[string]string, source string, maxTokens int) (string, error) {
+	if selection != nil {
+		source = selection["text"]
+	}
+	parts := []string{source}
+	if h.cfg.SmallModelMode {
+		parts = utils.SplitProse(source, max(1, min(1800, maxTokens/4)))
+	}
+	segmented := len(parts) > 1
+	if segmented {
+		delete(request, "original_content")
+		system += "\n本次为分段改写。以 selection.text 为唯一编辑范围，before、after 只供衔接。按 part / parts 的位置分配全章篇幅，保留不涉及改动的原文。在第一段以外不要添加章标题。仅返回 JSON 对象 {\"replacement\":\"本段完整替换文本\"}，保留段落间换行。"
+		request["parts"] = len(parts)
+	}
+	var result strings.Builder
+	before, after := selection["before"], selection["after"]
+	for i, part := range parts {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if err := h.budget.Refuse(); err != nil {
+			return "", err
+		}
+		if segmented {
+			next := after
+			if i+1 < len(parts) {
+				runes := []rune(parts[i+1])
+				next = string(runes[:min(len(runes), 240)])
+			}
+			request["part"] = i + 1
+			request["selection"] = map[string]string{"text": part, "before": before, "after": next}
+		}
+		payload, err := json.Marshal(request)
+		if err != nil {
+			return "", err
+		}
+		messages := []agentcore.Message{agentcore.SystemMsg(system), agentcore.UserMsg(string(payload))}
+		message, err := streamChapterCandidate(bootstrap.WithModelRequestAgent(ctx, "writer"), model, messages, h.emitDelta, agentcore.WithMaxTokens(maxTokens))
+		if err != nil {
+			if h.cfg.SmallModelMode && agentcore.IsContextOverflow(err) {
+				return "", fmt.Errorf("小模型无法同时容纳改写指令、作者规则、章纲和参考资料，请精简这些内容或切换更大窗口的模型后重试: %w", err)
+			}
+			return "", err
+		}
+		if h.usage != nil {
+			h.usage.Record("writer", instruction, message)
+		}
+		text := message.TextContent()
+		if selection != nil || segmented {
+			var replacement map[string]*string
+			if err := json.Unmarshal([]byte(text), &replacement); err != nil || len(replacement) != 1 || replacement["replacement"] == nil {
+				return "", fmt.Errorf("模型未返回有效的选区替换内容，请重新提交")
+			}
+			text = *replacement["replacement"]
+		}
+		result.WriteString(text)
+		if segmented && text != "" {
+			runes := []rune(text)
+			before = string(runes[max(0, len(runes)-240):])
+		}
+	}
+	return result.String(), nil
 }
 
 // Supply nearby prose for continuity without asking the writer to reproduce it.

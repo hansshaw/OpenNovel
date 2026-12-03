@@ -11,7 +11,7 @@ on:
       draft_platforms:
         description: 'Platforms to attach to the requested Release draft'
         type: choice
-        options: [windows-and-linux, Windows, Linux, macOS]
+        options: [windows-and-linux, Windows, Linux, macOS, macOS-arm64]
         default: windows-and-linux
 
 permissions:
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   electron:
-    if: inputs.draft_platforms != 'macOS'
+    if: "!startsWith(inputs.draft_platforms, 'macOS')"
     permissions:
       contents: write # Only the explicitly requested draft-upload step uses write access.
     strategy:
@@ -122,19 +122,15 @@ jobs:
         run: node desktop/scripts/upload-release-draft.js
 
   macos:
-    if: inputs.draft_platforms == 'macOS'
+    if: startsWith(inputs.draft_platforms, 'macOS')
     name: macOS (${{ matrix.arch }})
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x64
-    runs-on: ${{ matrix.runner }}
+        arch: ${{ fromJSON(inputs.draft_platforms == 'macOS-arm64' && '["arm64"]' || '["arm64","x64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     env:
       AINOVEL_DESKTOP_TEST_TRACE: '1'
     steps:
@@ -163,7 +159,7 @@ jobs:
       - name: Complete creative workflow
         env:
           AINOVEL_CREATIVE_E2E_REPORT: ${{ github.workspace }}/desktop/dist/reports/creative-workflow.json
-        run: go test -count=1 -run 'TestCreative(Desktop|Background)Workflow' -v ./internal/entry/desktopui
+        run: go test -count=1 -run 'TestCreative(Desktop|Background|SmallModel)Workflow' -v ./internal/entry/desktopui
       - name: Native Electron smoke
         run: npm run smoke
       - name: Build the native DMG

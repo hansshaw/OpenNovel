@@ -15,6 +15,7 @@ import (
 type contextManagerConfig struct {
 	Model            agentcore.ChatModel
 	ContextWindow    int
+	SmallModel       bool
 	ReserveTokens    int
 	Agent            string
 	CommitProjected  bool
@@ -33,6 +34,15 @@ func newContextManager(cfg contextManagerConfig) *corecontext.ContextEngine {
 	var tc corecontext.ToolResultMicrocompactConfig
 	if cfg.ToolMicrocompact != nil {
 		tc = *cfg.ToolMicrocompact
+	}
+
+	if cfg.SmallModel {
+		// Leave room for completion, tokenizer differences and the next tool
+		// result. On a smaller explicit window still leave space for input.
+		cfg.ReserveTokens = min(cfg.ContextWindow/2, 10000)
+		tc.KeepRecent = 1
+		sc.KeepRecentTokens = max(1, cfg.ContextWindow/10)
+		sc.SummaryPrompt += "\n本地模型：以约 500 字保留任务、进度、用户约束和下一步；可用 novel_context 分页补读事实。"
 	}
 
 	strategies := []corecontext.Strategy{
@@ -72,10 +82,11 @@ type roleContextProfile struct {
 }
 
 // newRoleContextManager 按当前模型窗口构建该档案的 ContextManager。
-func newRoleContextManager(p roleContextProfile, model agentcore.ChatModel, window int, contextToolName string) *corecontext.ContextEngine {
+func newRoleContextManager(p roleContextProfile, model agentcore.ChatModel, window int, contextToolName string, small bool) *corecontext.ContextEngine {
 	summary := p.Summary
 	return newContextManager(contextManagerConfig{
 		Model:           model,
+		SmallModel:      small,
 		ContextWindow:   window,
 		ReserveTokens:   bootstrap.CompactReserveTokens(window),
 		Agent:           p.Agent,

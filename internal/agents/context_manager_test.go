@@ -48,7 +48,7 @@ func TestRoleContextManagerSummarizesToolLoop(t *testing.T) {
 	}
 
 	model := &stubSummaryModel{}
-	projection, err := newRoleContextManager(editorContextProfile, model, 32000, "novel_context").Project(context.Background(), msgs)
+	projection, err := newRoleContextManager(editorContextProfile, model, 32000, "novel_context", false).Project(context.Background(), msgs)
 	if err != nil {
 		t.Fatal(err)
 	}

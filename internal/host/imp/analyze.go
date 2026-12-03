@@ -15,6 +15,8 @@ import (
 	"strings"
 
 	"github.com/hansshaw/OpenNovel/internal/domain"
+	"github.com/hansshaw/OpenNovel/internal/utils"
+	"github.com/voocel/agentcore"
 )
 
 // analysisSchemaVersion 是逐章事实 schema 版本，纳入 InputDigest。
@@ -289,14 +291,20 @@ func AnalyzeNext(ctx context.Context, m callModel, systemPrompt string, w *Works
 		return 0, nil
 	}
 	ledger := buildLedger(loadPriorFacts(w, start))
+	if prof.smallModel {
+		// The ledger is supplementary recall. Reserve most of each batch
+		// for the source chapter and its factual output.
+		ledger = utils.TruncateRunes(ledger, min(1200, max(0, budget.ContextBytes/12)))
+	}
 	end := planBatch(seg.Chapters, start, len(ledger), budget)
 
 	for {
-		payload := buildAnalyzePayload(normalized, seg, ledger, start, end)
-		res, err := callStructured[AnalysisBatchResult](ctx, m, analysisContract, systemPrompt, payload, budget.MaxOutputTokens, prof, func(r *AnalysisBatchResult) error {
-			return validateBatch(r, seg, start, end)
-		})
+		res, err := analyzeBatch(ctx, m, systemPrompt, normalized, seg, ledger, start, end, budget, prof)
 		if err != nil {
+			if prof.smallModel && agentcore.IsContextOverflow(err) && end-start > 1 {
+				end = start + (end-start)/2
+				continue
+			}
 			var tr *errTruncated
 			if errors.As(err, &tr) {
 				// 截断优先打捞从批次首章起的最大连续合法前缀，已提交部分不重做（§9.5）。
@@ -341,6 +349,43 @@ func AnalyzeNext(ctx context.Context, m callModel, systemPrompt string, w *Works
 		echoChapterFacts(prof, res.Chapters)
 		return end - start, nil
 	}
+}
+
+func analyzeBatch(ctx context.Context, m callModel, system string, source []byte, seg *Segmentation, ledger string, start, end int, budget AnalyzeBudget, prof callProfile) (AnalysisBatchResult, error) {
+	ask := func(payload string, tokens int) (AnalysisBatchResult, error) {
+		return callStructured(ctx, m, analysisContract, system, payload, tokens, prof, func(r *AnalysisBatchResult) error {
+			return validateBatch(r, seg, start, end)
+		})
+	}
+	if !prof.smallModel || end-start > 1 || chapterBytes(seg.Chapters, start)+len(ledger)+budget.PromptOverhead <= budget.ContextBytes {
+		return ask(buildAnalyzePayload(source, seg, ledger, start, end), budget.MaxOutputTokens)
+	}
+
+	// Read every part of an oversized single chapter in source order. Each
+	// validated result updates the same chapter record; persist only the last.
+	chapter := seg.Chapters[start]
+	parts := utils.SplitProse(seg.Content(source, start), max(1, min(2200, budget.ContextBytes/6)))
+	var result AnalysisBatchResult
+	for i, part := range parts {
+		prof.step(i+1, len(parts), "分析第 %d 章，分段 %d/%d", chapter.Number, i+1, len(parts))
+		payload, err := json.Marshal(map[string]any{
+			"chapter": chapter.Number, "title": chapter.Title, "part": i + 1, "parts": len(parts), "text": part, "ledger": ledger, "previous_findings": result.Chapters,
+		})
+		if err != nil {
+			return AnalysisBatchResult{}, err
+		}
+		result, err = ask("这是单章连续分段阅读。将本段事实合并入 previous_findings，纠正后文已澄清的判断。仅输出这一章从开头到当前段的累计事实，保留人物、伏笔和事件顺序，不补写后文。\n"+string(payload), min(4000, budget.MaxOutputTokens))
+		if err != nil {
+			// A partial batch prefix here describes an unfinished chapter. It
+			// must never reach the outer loop's whole-chapter prefix salvage.
+			var truncated *errTruncated
+			if errors.As(err, &truncated) {
+				return AnalysisBatchResult{}, &errSemantic{Raw: truncated.Raw, Err: fmt.Errorf("第 %d 章第 %d/%d 段分析输出被截断", chapter.Number, i+1, len(parts))}
+			}
+			return AnalysisBatchResult{}, err
+		}
+	}
+	return result, nil
 }
 
 // echoChapterFacts 把模型对每章的核心理解回显到面板——用户应看见模型读懂了什么，
