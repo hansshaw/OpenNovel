@@ -196,3 +196,25 @@ func TestAnalyzedChaptersInvalidatesOnUpstreamChange(t *testing.T) {
 		t.Fatalf("prompt 版本变化应使分析全部失效，得 %d", got)
 	}
 }
+
+func TestSmallModelReadsAllPartsBeforeSavingOversizedChapter(t *testing.T) {
+	norm := []byte(strings.Repeat("一段原文。\n", 100))
+	seg := &Segmentation{Chapters: []ChapterSpan{{Number: 1, Title: "原章", Start: 0, End: len(norm)}}}
+	budget := AnalyzeBudget{ContextBytes: 500, MaxOutputTokens: 4000, PerChapterOutput: 900, PromptOverhead: 50}
+	good := `{"chapters":[` + factsJSON(1, "原章") + `]}`
+	for _, truncate := range []bool{false, true} {
+		ws := OpenWorkspace(t.TempDir())
+		m := &mockModel{responses: []string{good}}
+		if truncate {
+			m.stops = []agentcore.StopReason{agentcore.StopReasonStop, agentcore.StopReasonLength}
+		}
+		n, err := AnalyzeNext(t.Context(), m, "分析章节", ws, norm, seg, "id", "v1", budget, callProfile{smallModel: true})
+		if truncate {
+			if err == nil || n != 0 || ws.has(analysisPath(1)) {
+				t.Fatal("partial chapter was accepted", n, err)
+			}
+		} else if err != nil || n != 1 || m.i < 3 || !ws.has(analysisPath(1)) {
+			t.Fatal("expected one complete record after multiple reads", n, m.i, err)
+		}
+	}
+}

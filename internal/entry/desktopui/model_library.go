@@ -19,6 +19,7 @@ import (
 // Model is the model whose limits are being edited. Activation is a separate,
 // explicit action; adding a provider never silently replaces a saved selection.
 type modelLibraryRequest struct {
+	SmallModelMode  *bool                   `json:"small_model_mode"`
 	Provider        string                  `json:"provider"`
 	Model           string                  `json:"model"`
 	Name            string                  `json:"name"`
@@ -93,7 +94,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, map[string]any{
 		"provider": s.baseCfg.Provider, "model": s.baseCfg.ModelName, "providers": providers,
 		"styles": styles, "config_path": s.configPath, "roles": s.cfg.Roles,
-		"can_switch": !s.modelConfigurationBusyLocked(),
+		"can_switch": !s.modelConfigurationBusyLocked(), "small_model_mode": s.baseCfg.SmallModelMode,
 	})
 }
 
@@ -148,6 +149,9 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) prepareModelLibraryLocked(req modelLibraryRequest) (bootstrap.Config, error) {
 	candidate := bootstrap.CloneConfig(s.baseCfg)
+	if req.SmallModelMode != nil {
+		candidate.SmallModelMode = *req.SmallModelMode
+	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = strings.TrimSpace(req.Provider)

@@ -8,6 +8,8 @@
   // 可选。默认推理强度：off / low / medium / high / xhigh / max。
   // 省略或空字符串 = 不覆盖，沿用模型/provider 默认。
   "reasoning_effort": "medium",
+  // 所有文本模型共用此模式。启用时上下文上限为 24000 token，单次输出上限为 8000 token。
+  "small_model_mode": false,
 
   // Provider 凭证库。key 自定义，用作上面 provider 字段引用的目标。
   // 已知 provider（openai/anthropic/gemini/openrouter/deepseek/qwen/glm/grok/mimo/ollama/bedrock）

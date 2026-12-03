@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"github.com/voocel/agentcore"
 )
 
 // BoundaryDecision 是模型对单个 owned range 的边界判断（RFC §8.2）。
@@ -355,10 +357,10 @@ func Segment(ctx context.Context, m callModel, systemPrompt string, normalized [
 		})
 		if err != nil {
 			var tr *errTruncated
-			if errors.As(err, &tr) && owned[1]-owned[0] > 1 {
+			if (errors.As(err, &tr) || prof.smallModel && agentcore.IsContextOverflow(err)) && owned[1]-owned[0] > 1 {
 				mid := (owned[0] + owned[1]) / 2
-				prof.step(0, 0, "块 %s..%s 边界输出被截断（章节过密），对半缩块重试", lo.ID, hi.ID)
-				prof.logger().Warn("imp 切分输出截断，对半缩块", "chunk", lo.ID+".."+hi.ID)
+				prof.step(0, 0, "块 %s..%s 超出单次请求容量，对半缩块重试", lo.ID, hi.ID)
+				prof.logger().Warn("imp 切分容量不足，对半缩块", "chunk", lo.ID+".."+hi.ID)
 				left, lerr := chunk([2]int{owned[0], mid}, cur, total)
 				if lerr != nil {
 					return nil, lerr

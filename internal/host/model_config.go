@@ -41,7 +41,11 @@ func (h *Host) ReconfigureModels(candidate bootstrap.Config, persist func() erro
 		}
 	}
 	h.models.ApplyPrepared(prepared)
+	modeChanged := candidate.SmallModelMode != h.cfg.SmallModelMode
 	h.cfg = candidate
+	if modeChanged {
+		h.rebuildWorkers()
+	}
 	return nil
 }
 

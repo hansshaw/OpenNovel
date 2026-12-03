@@ -4,7 +4,7 @@
 
 从一句灵感开始，与 AI 共创设定、审核目录、分批生成长篇；也可以不配置模型，直接手动写作，或导入已有小说继续编辑和阅读。同一份正文连接章节版本、阅读器、配图、朗读与视频，作品和创作资料保存在本机。
 
-[下载 macOS 版](https://github.com/hansshaw/OpenNovel/releases/tag/macos-v0.3.0) · [下载 Windows 版](https://github.com/hansshaw/OpenNovel/releases/tag/v0.3.0) · [下载 Android APK](https://github.com/hansshaw/OpenNovel/releases/tag/android-v0.3.0) · [界面预览](#界面预览) · [安装与升级](#安装与升级) · [本地开发](#本地开发与验证)
+[下载 macOS 版（Apple 芯片）](https://github.com/hansshaw/OpenNovel/releases/tag/macos-v0.3.1) · [下载 Windows 版](https://github.com/hansshaw/OpenNovel/releases/tag/v0.3.0) · [下载 Android APK](https://github.com/hansshaw/OpenNovel/releases/tag/android-v0.3.0) · [界面预览](#界面预览) · [安装与升级](#安装与升级) · [本地开发](#本地开发与验证)
 
 桌面端和手机端各自独立运行，安装后无需另装 Go、Node.js，也不需要手机连接电脑。手动写作、导入与阅读可离线使用；AI 功能使用你配置的模型服务和 API Key。Android 当前为预览版，作品暂不在设备之间自动同步。
 
@@ -126,6 +126,8 @@
 
 选择已保存的连接和模型即可修改配置。OpenAI 兼容连接可从上游获取模型列表，也可手动填写模型 ID；服务商目录可能包含多种能力，需选择支持相应用途的模型。Breeze TTS 使用服务器已经加载的模型。
 
+本地部署的文本模型可在「模型与连接设置 → 文本创作 → 文本请求模式」选择「小模型模式」，点击「保存文本设置」后对所有项目生效。该模式把上下文限制在 24,000 token 以内，单次输出限制在 8,000 token 以内。模型配置有更低上限时，采用较低值。选回「默认模式」并保存，即可恢复原有请求策略。
+
 文本模型的上下文窗口与最大输出留空或恢复自动时，优先采用当前连接上游目录明确声明的参数；手动填写的数值优先，自动发现结果单独缓存，不会变成手动覆盖。部分服务商只返回模型 ID，不公开 token 限制，此时使用内置注册表或标为“未验证默认值”的回退，界面显示实际来源。模型目录查询不发起生成请求。
 
 共创会为输出预留上下文空间，去除重复的旧草稿；长对话接近窗口时，将早期对话整理为可继续使用的摘要，保留最新草稿与最近轮次，原始历史仍保存在项目中。该流程借鉴 [OpenAI 的上下文压缩机制](https://developers.openai.com/api/docs/guides/compaction)，使用兼容不同服务商的本地会话管理。摘要会产生额外模型请求。遇到输出长度截断时只进行有界恢复；未完成的回复不会覆盖当前草稿。
@@ -157,12 +159,13 @@
 
 | 平台 | 当前下载 | 安装方式 |
 | --- | --- | --- |
-| macOS | [Apple 芯片 / Intel DMG](https://github.com/hansshaw/OpenNovel/releases/tag/macos-v0.3.0) | 在「关于本机」查看芯片。Apple 芯片选 `arm64`，Intel 选 `x64`。打开 DMG，将 AI Novel Studio 拖入「应用程序」。 |
+| macOS（Apple 芯片） | [arm64 DMG v0.3.1](https://github.com/hansshaw/OpenNovel/releases/tag/macos-v0.3.1) | 在「关于本机」确认芯片是 Apple M 系列。打开 DMG，将 AI Novel Studio 拖入「应用程序」。 |
+| macOS（Intel） | [x64 DMG v0.3.0](https://github.com/hansshaw/OpenNovel/releases/tag/macos-v0.3.0) | 下载文件名以 `-mac-x64.dmg` 结尾的安装包。 |
 | Windows x64 | [桌面 v0.3.0](https://github.com/hansshaw/OpenNovel/releases/tag/v0.3.0) | 下载 `.exe` 安装包，按向导安装，可选择目录。 |
 | Linux x86_64 | [桌面 v0.2.0](https://github.com/hansshaw/OpenNovel/releases/tag/v0.2.0) | 使用 `.AppImage` 或 `.deb`；AppImage 需先赋予执行权限。 |
 | Android 8.0+ | [App v0.3.0](https://github.com/hansshaw/OpenNovel/releases/tag/android-v0.3.0) | 下载通用 APK，在手机打开并按系统提示允许安装。 |
 
-macOS v0.3.0 使用 ad hoc 签名，未经 Apple Developer ID 签名和公证。首次打开时，macOS 可能提示无法验证开发者。每个 DMG 的 SHA-256 与对应架构的验收报告可在发布页核对。[Apple 关于首次打开 App 的说明](https://support.apple.com/zh-cn/102445)
+macOS 安装包使用 ad hoc 签名，首次打开时系统可能提示无法验证开发者。每个 DMG 的 SHA-256 与对应架构的验收报告可在发布页核对。[Apple 关于首次打开 App 的说明](https://support.apple.com/zh-cn/102445)
 
 首次使用可在“项目中心”新建纯手动项目，或在“整本阅读”导入已有书籍；使用 AI 共创前，先在“模型与连接设置”中配置文本模型。媒体功能需要对应服务商支持相应接口。
 

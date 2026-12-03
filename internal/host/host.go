@@ -222,15 +222,6 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 	usageCtx, usageCancel := context.WithCancel(context.Background())
 	usage.StartAutoSave(usageCtx)
 
-	// onGuardBlock 前置声明:h 构造后才能挂事件浮出闭包。
-	var onGuardBlock func(agent, reason string, consecutive int32)
-	styleStats := tools.NewStyleStatsIndex(store)
-	workers, restore := agents.BuildWorkers(cfg, store, styleStats, models, bundle, usage.Record,
-		func(agent, reason string, consecutive int32) {
-			if onGuardBlock != nil {
-				onGuardBlock(agent, reason, consecutive)
-			}
-		})
 	store.Signals.ClearStaleSignals()
 	ruleOptions := rules.LoadOptions{
 		HomeRulesDir:    homeRulesDir,
@@ -238,15 +229,11 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 	}
 
 	h.models = models
-	h.styleStats = styleStats
-	h.writerRestore = restore
+	h.styleStats = tools.NewStyleStatsIndex(store)
 	h.userRules = userrules.NewService(store, models.Default, ruleOptions)
 	h.usage = usage
 	h.usageCancel = usageCancel
 	h.observer = newObserver(store, h.models, h.emitEvent, h.emitDelta, h.emitClear)
-	workers.SetEventObserver(func(meta subagent.RunMeta, ev agentcore.Event) {
-		h.observer.handleWorkerEvent(meta.Agent, ev)
-	})
 	// 宿主侧 Arbiter 与 Worker 共用同一条 ToolProgress → observer → 工作台链路。
 	h.runCtx = agentcore.WithToolProgress(h.runCtx, h.observer.workerProgress)
 	if cfg.Notify.IsEnabled() {
@@ -281,28 +268,10 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 			h.notifier.Send(notify.Notification{Kind: notify.KindAdvanceGate, Level: level, Title: "ainovel: 章节推进", Body: summary})
 		},
 	)
-	// StopGuard 拦截浮出：blocked 是高频自愈动作，只进屏内事件流（推送会刷屏）；
-	// escalated / hard_stop 意味着本轮子任务报废，事件+notify 成对发出（架构 §2.3）。
-	onGuardBlock = func(agent, reason string, n int32) {
-		switch reason {
-		case "escalated":
-			body := fmt.Sprintf("%s 连续 %d 次未满足本轮完成条件，本轮任务终止，交回 Engine 处理", agent, n)
-			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Agent: agent, Summary: "StopGuard 升级: " + body, Level: "warn"})
-			h.notifier.Send(notify.Notification{Kind: notify.KindStopGuard, Level: "warn", Title: "ainovel: StopGuard", Body: body})
-		case "hard_stop":
-			body := fmt.Sprintf("%s 遭 provider 拒答（safety/content_filter），本轮任务立即终止", agent)
-			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Agent: agent, Summary: "StopGuard 升级: " + body, Level: "warn"})
-			h.notifier.Send(notify.Notification{Kind: notify.KindStopGuard, Level: "warn", Title: "ainovel: StopGuard", Body: body})
-		default: // blocked
-			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Agent: agent,
-				Summary: fmt.Sprintf("StopGuard: %s 尚未满足本轮完成条件，已提醒继续（连续第 %d 次，尚未中止）", agent, n), Level: "info"})
-		}
-	}
 	// Engine:确定性执行引擎(docs/engine-rfc.md)。arbiter 用 Default 模型(过渡限制,
 	// 见 engine-arbiter.md §4.2)。
 	h.engine = &engine{
 		store:           store,
-		workers:         workers,
 		arbiterModel:    newUsageTrackedModel(models.Default, "arbiter", usage.Record),
 		failurePrompt:   bundle.Prompts.ArbiterFailure,
 		planStartPrompt: bundle.Prompts.ArbiterPlanStart,
@@ -321,8 +290,37 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 		onDone:  h.runEnded,
 	}
 
+	h.rebuildWorkers()
 	keepBookLease = true
 	return h, nil
+}
+
+// Called during startup or with h.mu held after the previous engine run has settled.
+func (h *Host) rebuildWorkers() {
+	workers, restore := agents.BuildWorkers(h.cfg, h.store, h.styleStats, h.models, h.bundle, h.usage.Record, h.onGuardBlock)
+	workers.SetEventObserver(func(meta subagent.RunMeta, ev agentcore.Event) {
+		h.observer.handleWorkerEvent(meta.Agent, ev)
+	})
+	h.engine.workers = workers
+	h.writerRestore = restore
+}
+
+// StopGuard 拦截浮出：blocked 是高频自愈动作，只进屏内事件流（推送会刷屏）；
+// escalated / hard_stop 意味着本轮子任务报废，事件+notify 成对发出（架构 §2.3）。
+func (h *Host) onGuardBlock(agent, reason string, n int32) {
+	switch reason {
+	case "escalated":
+		body := fmt.Sprintf("%s 连续 %d 次未满足本轮完成条件，本轮任务终止，交回 Engine 处理", agent, n)
+		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Agent: agent, Summary: "StopGuard 升级: " + body, Level: "warn"})
+		h.notifier.Send(notify.Notification{Kind: notify.KindStopGuard, Level: "warn", Title: "ainovel: StopGuard", Body: body})
+	case "hard_stop":
+		body := fmt.Sprintf("%s 遭 provider 拒答（safety/content_filter），本轮任务立即终止", agent)
+		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Agent: agent, Summary: "StopGuard 升级: " + body, Level: "warn"})
+		h.notifier.Send(notify.Notification{Kind: notify.KindStopGuard, Level: "warn", Title: "ainovel: StopGuard", Body: body})
+	default: // blocked
+		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Agent: agent,
+			Summary: fmt.Sprintf("StopGuard: %s 尚未满足本轮完成条件，已提醒继续（连续第 %d 次，尚未中止）", agent, n), Level: "info"})
+	}
 }
 
 // ── 生命周期 ──
@@ -547,6 +545,14 @@ func (h *Host) startEngine(initial *flow.Instruction) bool {
 	// 实际 no-op，随后旧 runEnded 又把它落成 idle。
 	if h.engine.isRunning() {
 		return false
+	}
+	if h.cfg.SmallModelMode {
+		// Startup may extract a target from the brief after workers were
+		// constructed. Refresh the batch loop before dispatching a long plan.
+		planner, ok := h.engine.workers.AgentConfig("architect_long")
+		if ok && planner.MaxTurns != agents.SmallModelPlannerTurns(h.store) {
+			h.rebuildWorkers()
+		}
 	}
 	previous := h.lifecycle
 	h.lifecycle = lifecycleRunning
@@ -1683,8 +1689,11 @@ func (h *Host) CancelCoCreate() {
 // ── 工具 ──
 
 func (h *Host) refreshWriterRestore() {
-	if h.writerRestore != nil {
-		h.writerRestore.Refresh(h.store)
+	h.mu.Lock()
+	restore := h.writerRestore
+	h.mu.Unlock()
+	if restore != nil {
+		restore.Refresh(h.store)
 	}
 }
 
@@ -1831,7 +1840,10 @@ func (h *Host) importModelRuntime(role string, model agentcore.ChatModel) imp.Mo
 	}
 	// context / completion 上限：registry 是唯一可信来源（被包装模型的 Info() 不含窗口）。
 	rt.ContextTokens, _ = h.cfg.ResolveContextWindow(provider, name)
-	if entry, ok := modelreg.DefaultRegistry().Resolve(name); ok {
+	rt.SmallModelMode = h.cfg.SmallModelMode
+	if rt.SmallModelMode {
+		rt.MaxOutputTokens, _ = h.cfg.ResolveMaxOutputTokens(provider, name)
+	} else if entry, ok := modelreg.DefaultRegistry().Resolve(name); ok {
 		rt.MaxOutputTokens = entry.MaxTokens
 	}
 	// thinking：按角色 reasoning effort 与模型能力 resolve；不支持则不发（与 arbiter 同策略）。

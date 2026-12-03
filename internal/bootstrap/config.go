@@ -228,6 +228,8 @@ type Config struct {
 	// 角色未单独配置 reasoning_effort 时回落到此值。
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 
+	SmallModelMode bool `json:"small_model_mode,omitempty"` // 为所有文本请求启用小上下文和短输出预算
+
 	// Provider 凭证库
 	Providers map[string]ProviderConfig `json:"providers,omitempty"`
 
@@ -467,6 +469,7 @@ func (c *Config) FillDefaults() {
 type ContextWindowSource string
 
 const (
+	CtxWindowSmallModel  ContextWindowSource = "small_model_mode"
 	CtxWindowUpstream    ContextWindowSource = "upstream"
 	CtxWindowModelConfig ContextWindowSource = "model_config" // provider 模型项显式指定
 	CtxWindowConfig      ContextWindowSource = "config"       // 旧顶层 context_window 显式指定
@@ -481,8 +484,16 @@ const (
 //  4. models.DefaultRegistry 按模型名查询（OpenRouter 基线 + 24h 刷新）
 //  5. 兜底 DefaultContextWindow（自定义代理 / 未知模型）
 //
-// 注意：返回值仅用于压缩阈值计算，不会缩小 LLM API 真实可发请求长度。
+// 小模型模式将解析结果限制到本地推理窗口，并在发送请求时使用同一预算。
 func (c Config) ResolveContextWindow(provider, modelName string) (int, ContextWindowSource) {
+	window, source := c.configuredContextWindow(provider, modelName)
+	if c.SmallModelMode && window > smallModelContextWindow {
+		return smallModelContextWindow, CtxWindowSmallModel
+	}
+	return window, source
+}
+
+func (c Config) configuredContextWindow(provider, modelName string) (int, ContextWindowSource) {
 	if pc, ok := c.Providers[strings.TrimSpace(provider)]; ok {
 		if model, found := pc.ModelConfig(modelName); found {
 			if model.ContextWindow > 0 {
@@ -506,6 +517,7 @@ func (c Config) ResolveContextWindow(provider, modelName string) (int, ContextWi
 type OutputTokenSource string
 
 const (
+	OutputTokenSmallModel  OutputTokenSource = "small_model_mode"
 	OutputTokenUpstream    OutputTokenSource = "upstream"
 	OutputTokenModelConfig OutputTokenSource = "model_config"
 	OutputTokenRegistry    OutputTokenSource = "registry"
@@ -544,7 +556,14 @@ func (c Config) ResolveMaxOutputTokens(provider, modelName string) (int, OutputT
 	if limit <= 0 {
 		limit = DefaultMaxOutputTokens
 	}
-	if window, _ := c.ResolveContextWindow(provider, modelName); window > 0 && limit > window {
+	window, _ := c.ResolveContextWindow(provider, modelName)
+	if c.SmallModelMode {
+		// Smaller configured windows also need space for a usable input.
+		if cap := min(smallModelMaxOutput, max(1, window/2)); limit > cap {
+			return cap, OutputTokenSmallModel
+		}
+	}
+	if window > 0 && limit > window {
 		return window, OutputTokenContextCap
 	}
 	return limit, source

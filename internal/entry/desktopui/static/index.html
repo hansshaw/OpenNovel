@@ -628,6 +628,8 @@
       <form method="dialog" id="config-form">
         <p class="muted">API Key 仅保存在本机配置，页面不会回传完整 Key。测试连接会产生一次简短模型请求。</p>
         <div class="form-grid">
+          <label class="wide">文本请求模式（所有项目）<select name="small_model_mode" aria-describedby="small-model-hint"><option value="default">默认模式</option><option value="small">小模型模式</option></select></label>
+          <p class="hint wide" id="small-model-hint">本地模型可选“小模型模式”。上下文最多 24,000 token，单次输出最多 8,000 token；模型自身的较低上限仍然生效。</p>
           <label class="wide">编辑已保存的连接<select id="saved-provider"><option value="">＋ 添加新的连接</option></select></label>
           <label>Provider 名称<input name="name" placeholder="openai" /></label>
           <label>协议<select name="type"><option value="openai">OpenAI 兼容</option><option value="">按名称识别</option><option value="anthropic">Anthropic</option><option value="gemini">Gemini</option></select></label>
@@ -650,7 +652,7 @@
         <button class="text-button" id="reset-model-limits" type="button">当前模型恢复自动参数</button>
         <p class="form-status" id="config-status"></p>
         <p class="hint">选择已保存模型可修改其参数；编辑后请先保存，再切换到其他模型。新模型会加入此连接的模型库，其他模型参数保持不变。</p>
-        <div class="dialog-actions"><button class="text-button" id="test-config" type="button">测试连接</button><button class="primary-button" type="submit">保存模型库</button></div>
+        <div class="dialog-actions"><button class="text-button" id="test-config" type="button">测试连接</button><button class="primary-button" type="submit">保存文本设置</button></div>
       </form>
         </div>
         <section id="settings-image-panel" class="media-settings-panel hidden" aria-labelledby="settings-image-title">

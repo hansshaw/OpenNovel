@@ -467,3 +467,57 @@ func TestDelayedSelectionApplyRequiresOriginalRawBytes(t *testing.T) {
 		t.Fatal("overwrote author's changes", got, err)
 	}
 }
+
+func TestSmallModelRewriteAssemblesOnlyCompleteParts(t *testing.T) {
+	source := strings.Repeat("第一行。\n第二行。\n", 700)
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			var seen strings.Builder
+			model := &chapterCandidateModel{fn: func(messages []agentcore.Message) ([]agentcore.StreamEvent, error) {
+				var in struct {
+					Part      int
+					Parts     int
+					Selection map[string]string
+					Original  string `json:"original_content"`
+				}
+				if err := json.Unmarshal([]byte(messages[1].TextContent()), &in); err != nil {
+					t.Fatal(err)
+				}
+				if in.Parts < 2 || in.Original != "" || len([]rune(in.Selection["text"])) > 1800 || in.Part > 1 && in.Selection["before"] == "" {
+					t.Fatal(in)
+				}
+				seen.WriteString(in.Selection["text"])
+				if fail && in.Part == 2 {
+					return []agentcore.StreamEvent{{Type: agentcore.StreamEventTextDelta, Delta: "半段"}}, nil
+				}
+				body, _ := json.Marshal(map[string]string{"replacement": strings.ReplaceAll(in.Selection["text"], "行", "段")})
+				return []agentcore.StreamEvent{candidateDone(string(body))}, nil
+			}}
+			h := chapterVersionHost(t, model)
+			h.cfg.SmallModelMode = true
+			if err := h.store.Drafts.SaveFinalChapter(1, source); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.store.ChapterRecords.Accept(1, domain.ChapterOriginGenerated, source, domain.ChapterFacts{Title: "章1"}, domain.StyleDelta{}); err != nil {
+				t.Fatal(err)
+			}
+			versions, err := h.RewriteWorkbenchChapters(t.Context(), []int{1}, "把行改为段", false)
+			if fail {
+				if err == nil || len(versions) != 0 || model.calls != 2 {
+					t.Fatal(versions, err)
+				}
+				items, err := h.store.ChapterVersions.List(1, source)
+				if err != nil || len(items) != 1 {
+					t.Fatal(items, err)
+				}
+				return
+			}
+			if err != nil || len(versions) != 1 {
+				t.Fatal(err)
+			}
+			if seen.String() != source || strings.TrimSpace(versions[0].Content) != strings.TrimSpace(strings.ReplaceAll(source, "行", "段")) {
+				t.Fatal("lost source or candidate text across a boundary")
+			}
+		})
+	}
+}

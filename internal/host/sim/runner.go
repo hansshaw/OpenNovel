@@ -15,6 +15,7 @@ import (
 
 	"github.com/hansshaw/OpenNovel/internal/domain"
 	"github.com/hansshaw/OpenNovel/internal/llmcontract"
+	"github.com/voocel/agentcore"
 )
 
 const maxSourceRunes = 60000
@@ -75,9 +76,8 @@ func Run(ctx context.Context, deps Deps, opts Options) (<-chan Event, error) {
 			reports = append(reports, *report)
 		}
 
-		allReports := mergeSourceReports(existing, reports)
 		emit(StageMerge, len(pending), len(pending), "合并仿写画像...", nil)
-		synthesis, err := MergeSynthesis(ctx, deps.LLM, deps.Prompts.Merge, existing, allReports)
+		synthesis, err := MergeSynthesis(ctx, deps.LLM, deps.Prompts.Merge, existing, reports)
 		if err != nil {
 			emit(StageError, len(pending), len(pending), "画像合并失败", err)
 			return
@@ -100,6 +100,10 @@ func AnalyzeSource(ctx context.Context, llm LLMChat, systemPrompt string, source
 	if strings.TrimSpace(systemPrompt) == "" {
 		return nil, fmt.Errorf("source prompt is required")
 	}
+	if smallModelMode(llm) {
+		source.content = sampleSource(source.content)
+		systemPrompt += "\n每个字段提炼一至两条简短观察。遇到节选标记时，只依据提供的片段。"
+	}
 	report, err := generateStructured(ctx, llm, sourceReportContract, systemPrompt, buildSourceUserPrompt(source), func(report *domain.SimulationSourceReport) error {
 		if strings.TrimSpace(report.Summary) == "" {
 			return fmt.Errorf("summary is required")
@@ -121,7 +125,11 @@ func MergeSynthesis(ctx context.Context, llm LLMChat, systemPrompt string, exist
 	if strings.TrimSpace(systemPrompt) == "" {
 		return nil, fmt.Errorf("merge prompt is required")
 	}
-	synthesis, err := generateStructured[domain.SimulationSynthesis](ctx, llm, synthesisContract, systemPrompt, buildMergeUserPrompt(existing, reports), nil)
+	if smallModelMode(llm) {
+		return mergeSmallModelReports(ctx, llm, systemPrompt, existing, reports)
+	}
+	payload := buildMergeUserPrompt(existing, mergeSourceReports(existing, reports))
+	synthesis, err := generateStructured[domain.SimulationSynthesis](ctx, llm, synthesisContract, systemPrompt, payload, nil)
 	if err != nil {
 		return nil, fmt.Errorf("parse synthesis: %w", err)
 	}
@@ -129,10 +137,15 @@ func MergeSynthesis(ctx context.Context, llm LLMChat, systemPrompt string, exist
 }
 
 func generateStructured[T any](ctx context.Context, model LLMChat, contract llmcontract.Contract, systemPrompt, payload string, validate func(*T) error) (T, error) {
+	var opts []agentcore.CallOption
+	if smallModelMode(model) {
+		opts = []agentcore.CallOption{agentcore.WithMaxTokens(3072)}
+	}
 	out, err := llmcontract.Execute(ctx, model, llmcontract.Request[T]{
 		Contract:     contract,
 		SystemPrompt: systemPrompt,
 		Payload:      payload,
+		Options:      opts,
 		Validate:     validate,
 		Agent:        "simulation",
 		Hooks: llmcontract.Hooks{

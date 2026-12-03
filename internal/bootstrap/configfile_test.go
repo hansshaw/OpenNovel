@@ -114,6 +114,29 @@ func TestLoadConfig_MissingFilesNoError(t *testing.T) {
 	}
 }
 
+func TestSmallModelModeProjectOverrideAndInheritance(t *testing.T) {
+	writeGlobal(t, `{"small_model_mode":true}`)
+	t.Chdir(t.TempDir())
+	writeProjectConfig(t, `{"model":"local"}`)
+	checkMode := func(want bool) {
+		t.Helper()
+		cfg, err := LoadConfig()
+		if err != nil || cfg.SmallModelMode != want {
+			t.Fatalf("mode = %v, want %v; error %v", cfg.SmallModelMode, want, err)
+		}
+	}
+	checkMode(true)
+	path := EffectiveConfigPath()
+	if err := SaveProviderConfig(path, "local", ProviderConfig{Type: "openai"}); err != nil {
+		t.Fatal(err)
+	}
+	checkMode(true)
+	if err := SaveConfig(path, Config{SmallModelMode: false}); err != nil {
+		t.Fatal(err)
+	}
+	checkMode(false)
+}
+
 // 正常路径：全局 + 项目级合并生效。
 func TestLoadConfig_ValidMergeWorks(t *testing.T) {
 	writeGlobal(t, validGlobal)

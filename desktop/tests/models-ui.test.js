@@ -24,7 +24,7 @@ function harness() {
   const nodes = new Map(), calls = [], notices = [];
   const $ = (selector) => { if (!nodes.has(selector)) nodes.set(selector, new Element()); return nodes.get(selector); };
   const form = $("#config-form");
-  form.elements = Object.fromEntries(["name", "model", "models", "type", "api", "base_url", "api_key", "context_window", "max_output_tokens"].map((key) => [key, new Element()]));
+  form.elements = Object.fromEntries(["name", "model", "models", "type", "api", "base_url", "api_key", "context_window", "max_output_tokens", "small_model_mode"].map((key) => [key, new Element()]));
   const state = { config: fixture(), modelDiscovery: { provider: "", details: {} }, settingsRevision: 0, settingsBusy: false };
   let respond = async () => ({ ok: true });
   class FormData { constructor(target) { this.target = target; } *[Symbol.iterator]() { for (const [key, node] of Object.entries(this.target.elements)) if (!node.disabled) yield [key, node.value]; } }
@@ -57,6 +57,24 @@ test("editing a saved model loads its own overrides and saves only those limits"
   assert.equal(body.activate, false);
   assert.equal(body.api_key, "");
   assert.equal(h.form.elements.model.value, "planner", "keep editing the saved model instead of jumping to the default");
+});
+
+test("text request mode is global, loads the saved choice and is sent for probing and saving", async () => {
+  const h = harness();
+  const mode = h.form.elements.small_model_mode;
+  assert.equal(mode.value, "default");
+  mode.value = "small";
+  await h.select("automatic");
+  await h.fire(h.$("#test-config"), "click");
+  assert.equal(h.calls.at(-1).options.body.small_model_mode, true);
+  await h.fire(h.form, "submit");
+  assert.equal(h.calls.at(-1).options.body.small_model_mode, true);
+  h.state.config.small_model_mode = true;
+  await h.fire(h.$("#open-settings"), "click");
+  assert.equal(mode.value, "small");
+  mode.value = "default";
+  await h.fire(h.form, "submit");
+  assert.equal(h.calls.at(-1).options.body.small_model_mode, false);
 });
 
 test("choosing another model or adding a new one never copies previous model limits", async () => {

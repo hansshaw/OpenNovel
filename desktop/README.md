@@ -92,7 +92,7 @@ npm run smoke:packaged
 
 该命令直接启动未压缩应用目录中的桌面程序，验证随包 Go 进程、界面、SQLite 与退出清理。Linux 无图形会话时加 `xvfb-run -a`。默认报告为 `desktop/dist/reports/smoke-packaged.json`。
 
-macOS 发行验收在对应架构的 Mac 上运行。打包后执行 `bash desktop/scripts/verify-macos-dmg.sh arm64` 或 `bash desktop/scripts/verify-macos-dmg.sh x64`，校验并挂载磁盘映像，从中复制应用后启动，检查本地写作和重开。手动工作流 Desktop acceptance 选择 `draft_platforms=macOS` 可在两台原生 runner 上复现；如需上传，指定与源码提交一致的 `macos-v<版本>` Release 草稿 ID。
+macOS 发行验收在对应架构的 Mac 上运行。打包后执行 `bash desktop/scripts/verify-macos-dmg.sh arm64` 或 `bash desktop/scripts/verify-macos-dmg.sh x64`，校验并挂载磁盘映像，从中复制应用后启动，检查本地写作和重开。在手动工作流 Desktop acceptance 中，选择 `draft_platforms=macOS-arm64` 可仅构建和验收 Apple 芯片版，选择 `macOS` 可同时验收 Apple 芯片和 Intel 版。如需上传，指定与源码提交一致的 `macos-v<版本>` Release 草稿 ID。
 
 基础 CI 在 Windows 和 Linux 执行 Go 测试，并在 Linux 执行桌面界面单元测试。隐藏窗口、打包与安装升级验收只通过 Desktop acceptance 手动触发。为控制 GitHub 存储占用，两个工作流都关闭依赖缓存，不上传 Actions artifacts。维护发布时，可在手动工作流中指定与当前版本、完整提交 SHA 对应的未发布 Release 草稿 ID；验收通过后直接上传安装包及校验报告到该草稿。未指定草稿时只执行验收，运行结束不保留安装包。普通 push、标签和此上传步骤都不会自动发布 Release。
 

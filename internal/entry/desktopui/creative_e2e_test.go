@@ -24,8 +24,17 @@ import (
 // All story artifacts below are written by the real Host/Worker tools after
 // receiving OpenAI-compatible HTTP responses. The test never seeds story files.
 func TestCreativeDesktopWorkflow(t *testing.T) {
+	runCreativeDesktopWorkflow(t, false)
+}
+
+func TestCreativeSmallModelWorkflow(t *testing.T) {
+	runCreativeDesktopWorkflow(t, true)
+}
+
+func runCreativeDesktopWorkflow(t *testing.T, smallModel bool) {
+	t.Helper()
 	creativeTestHome(t)
-	model := &creativeWorkflowModel{t: t, revisionCoverage: true}
+	model := &creativeWorkflowModel{t: t, revisionCoverage: true, smallModel: smallModel}
 	upstream := httptest.NewServer(model)
 	t.Cleanup(upstream.Close)
 	s := newTestServer(t, false)
@@ -45,7 +54,7 @@ func TestCreativeDesktopWorkflow(t *testing.T) {
 			"limitations": []string{"Deterministic protocol fixtures verify integration, not real-model writing quality or real token costs."},
 		}
 		model.mu.Unlock()
-		if filename := os.Getenv("AINOVEL_CREATIVE_E2E_REPORT"); filename != "" {
+		if filename := os.Getenv("AINOVEL_CREATIVE_E2E_REPORT"); filename != "" && !smallModel {
 			data, err := json.MarshalIndent(report, "", "  ")
 			if err == nil {
 				err = os.MkdirAll(filepath.Dir(filename), 0700)
@@ -128,7 +137,7 @@ func TestCreativeDesktopWorkflow(t *testing.T) {
 		"name": "workflow-local", "type": "openai", "api": "chat",
 		"base_url": upstream.URL + "/v1", "api_key": "", "model": "creative-workflow-mock",
 		"model_configs": []map[string]any{{"name": "creative-workflow-mock", "context_window": 128000, "max_output_tokens": 16000, "json_schema": true}},
-		"activate":      true,
+		"activate":      true, "small_model_mode": smallModel,
 	}, 200)
 	api("PATCH", "/api/workspaces", map[string]any{"directory": s.dir, "name": "月球图书馆", "targetChapters": 1}, 200)
 	co := api("POST", "/api/cocreate", map[string]any{
@@ -324,11 +333,13 @@ func (m creativeWorkflowMessage) text() string {
 }
 
 type creativeWorkflowRequest struct {
-	Model          string
-	Stream         bool
-	Messages       []creativeWorkflowMessage
-	Tools          []struct{ Function struct{ Name string } }
-	ResponseFormat struct {
+	MaxTokens           int `json:"max_tokens"`
+	MaxCompletionTokens int `json:"max_completion_tokens"`
+	Model               string
+	Stream              bool
+	Messages            []creativeWorkflowMessage
+	Tools               []struct{ Function struct{ Name string } }
+	ResponseFormat      struct {
 		JSONSchema struct{ Name string } `json:"json_schema"`
 	} `json:"response_format"`
 }
@@ -338,6 +349,7 @@ type creativeWorkflowModel struct {
 	mu                        sync.Mutex
 	architectStep, writerStep int
 	revisionCoverage          bool
+	smallModel                bool
 	requests                  []map[string]any
 	errors                    []string
 }
@@ -354,6 +366,13 @@ func (m *creativeWorkflowModel) ServeHTTP(w http.ResponseWriter, r *http.Request
 	if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" || req.Model != "creative-workflow-mock" || r.Header.Get("Authorization") != "Bearer ainovel-local-no-key" {
 		m.fail(w, "unexpected model endpoint or credential: %s %s model=%s", r.Method, r.URL.Path, req.Model)
 		return
+	}
+	if m.smallModel {
+		limit := max(req.MaxTokens, req.MaxCompletionTokens)
+		if limit <= 0 || limit > 8000 {
+			m.fail(w, "local model received invalid output budget %d", limit)
+			return
+		}
 	}
 	content, tool, args, err := m.respond(req)
 	if err != nil {
@@ -440,7 +459,15 @@ func (m *creativeWorkflowModel) respond(req creativeWorkflowRequest) (string, st
 		case 1:
 			return "", "save_foundation", map[string]any{"type": "premise", "scale": "short", "content": "# 月球图书馆\n林舟在月球图书馆闭馆前找到父亲的旧信，理解误会并决定回信。"}, nil
 		case 2:
-			return "", "save_foundation", map[string]any{"type": "outline", "scale": "short", "content": []any{map[string]any{"chapter": 1, "title": "旧信", "core_event": "林舟找到父亲旧信并和解", "hook": "他开始写回信", "scenes": []string{"书库寻找", "读信和解"}}}}, nil
+			chapter := map[string]any{"title": "旧信", "core_event": "林舟找到父亲旧信并和解", "hook": "他开始写回信", "scenes": []string{"书库寻找", "读信和解"}}
+			if m.smallModel {
+				if !available["stage_outline"] {
+					return "", "", nil, fmt.Errorf("small model planner missing stage_outline")
+				}
+				return "", "stage_outline", map[string]any{"start_chapter": 1, "total_chapters": 1, "chapters": []any{chapter}}, nil
+			}
+			chapter["chapter"] = 1
+			return "", "save_foundation", map[string]any{"type": "outline", "scale": "short", "content": []any{chapter}}, nil
 		case 3:
 			return "", "save_foundation", map[string]any{"type": "characters", "content": []any{map[string]any{"name": "林舟", "role": "主角", "description": "月球图书管理员，因误会疏远父亲", "arc": "读信后学会主动沟通", "traits": []string{"细心"}, "tier": "core"}}}, nil
 		case 4:

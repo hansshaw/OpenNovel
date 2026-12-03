@@ -61,6 +61,16 @@ func withRoleDirective(prompt, directive string) string {
 		"\n\n以上指令用于调整本项目的工作方式。它不能覆盖系统安全边界、工具协议、事实一致性要求，也不能要求复制参考文本或绕过用户确认门禁。"
 }
 
+// SmallModelPlannerTurns leaves room for short batches at arc boundaries and
+// the semantic audit. The user can specify an exact target after opening a book.
+func SmallModelPlannerTurns(st *store.Store) int {
+	meta, err := st.RunMeta.Load()
+	if err != nil || meta == nil {
+		return 64
+	}
+	return max(64, min(2000, meta.TargetChapters)+20)
+}
+
 // BuildWorkers 组装三个 Worker(architect_short/long、writer、editor)为可程序化
 // 调用的 subagent.Runner。Engine 直接调用其类型化入口，无 LLM 工具层
 // (docs/engine-rfc.md §1)。
@@ -76,20 +86,38 @@ func BuildWorkers(
 	onGuardBlock guard.BlockHook,
 ) (*subagent.Runner, *ctxpack.WriterRestorePack) {
 	// 共享工具
-	contextTool := tools.NewContextTool(store, bundle.References, cfg.Style, styleStats, cfg.StyleReferenceProfiles)
+	small := models.SmallModelMode()
+	contextTool := tools.NewContextTool(store, bundle.References, cfg.Style, styleStats, cfg.StyleReferenceProfiles).WithSmallModelMode(models.SmallModelMode)
 	readChapter := tools.NewReadChapterTool(store)
+	foundation := tools.NewSaveFoundationTool(store)
+	shortPrompt, longPrompt := bundle.Prompts.ArchitectShort, bundle.Prompts.ArchitectLong
+	writerTemplate, editorPrompt := bundle.Prompts.Writer, bundle.Prompts.Editor
+	shortTurns, longTurns, writerTurns, editorTurns := 15, 20, 30, 20
+	var shortBatches, longBatches *tools.OutlineBatchTool
+	if small {
+		readChapter = readChapter.WithPaging()
+		foundation = foundation.WithBatchedOutline()
+		shortBatches, longBatches = tools.NewOutlineBatchTool(store, false), tools.NewOutlineBatchTool(store, true)
+		shortPrompt, longPrompt, writerTemplate, editorPrompt = smallArchitectShort, smallArchitectLong, smallWriterPrompt, smallEditorPrompt
+		shortTurns = SmallModelPlannerTurns(store)
+		longTurns, writerTurns, editorTurns = shortTurns, 64, 64
+	}
 
 	architectTools := []agentcore.Tool{
 		contextTool,
 		readChapter,
 		tools.NewSaveBookTool(store),
-		tools.NewSaveFoundationTool(store),
+		foundation,
 		tools.NewReviseOutlineTool(store),
 		tools.NewResolveOutlineFeedbackTool(store),
 		tools.NewAuditFoundationTool(store),
 	}
 	architectLongTools := append([]agentcore.Tool(nil), architectTools...)
 	architectLongTools = append(architectLongTools, tools.NewExpandNextArcTool(store))
+	if small {
+		architectTools = append(architectTools, shortBatches)
+		architectLongTools = append(architectLongTools, longBatches)
+	}
 	writerTools := []agentcore.Tool{
 		contextTool,
 		readChapter,
@@ -157,14 +185,21 @@ func BuildWorkers(
 	// 多轮会话下读缓存收益恒为正，故不设开关。
 	cacheBase := promptCacheBase(store.Dir())
 
-	architectStopGuardFactory := func(_, _ string) agentcore.StopGuard {
+	architectStopGuardFactory := func(agent, _ string) agentcore.StopGuard {
+		if small {
+			if agent == "architect_long" {
+				longBatches.Reset()
+			} else {
+				shortBatches.Reset()
+			}
+		}
 		return guard.NewArchitectStopGuard(store, onGuardBlock)
 	}
 	// Architect / Editor 的 ContextManager 每次运行按当前模型重建，窗口随模型 swap 跟随。
 	roleContextFactory := func(profile roleContextProfile) func(agentcore.ChatModel) agentcore.ContextManager {
 		return func(model agentcore.ChatModel) agentcore.ContextManager {
 			window, _ := models.ResolveContextWindow(bootstrap.ModelProvider(model), bootstrap.ModelName(model))
-			return newRoleContextManager(profile, model, window, contextTool.Name())
+			return newRoleContextManager(profile, model, window, contextTool.Name(), small)
 		}
 	}
 	architectDirective := cfg.RoleDirectives["architect"]
@@ -172,9 +207,9 @@ func BuildWorkers(
 		Name:                  "architect_short",
 		Description:           "短篇规划师：为单卷、单冲突、高密度故事生成紧凑设定与扁平大纲",
 		Model:                 architectModel,
-		SystemPrompt:          withRoleDirective(bundle.Prompts.ArchitectShort, architectDirective),
+		SystemPrompt:          withRoleDirective(shortPrompt, architectDirective),
 		Tools:                 architectTools,
-		MaxTurns:              15,
+		MaxTurns:              shortTurns,
 		MaxRetries:            subagentMaxRetries,
 		OnMessage:             onMsg,
 		CacheLastMessage:      "ephemeral",
@@ -189,9 +224,9 @@ func BuildWorkers(
 		Name:                  "architect_long",
 		Description:           "长篇规划师：为连载型、可持续升级的故事生成分层设定与卷弧大纲",
 		Model:                 architectModel,
-		SystemPrompt:          withRoleDirective(bundle.Prompts.ArchitectLong, architectDirective),
+		SystemPrompt:          withRoleDirective(longPrompt, architectDirective),
 		Tools:                 architectLongTools,
-		MaxTurns:              20,
+		MaxTurns:              longTurns,
 		MaxRetries:            subagentMaxRetries,
 		OnMessage:             onMsg,
 		CacheLastMessage:      "ephemeral",
@@ -203,7 +238,7 @@ func BuildWorkers(
 
 	// 唯一组装路径:协议模板 {{VOICE}} 原位回填文风段,再追加风格预设。
 	// eval 的 voice A/B 走同一函数,保证两臂等价(docs/voice-layer.md §3.2)。
-	writerPrompt := withRoleDirective(assets.BuildWriterPrompt(bundle.Prompts.Writer, bundle.Voice, bundle.Styles[cfg.Style]), cfg.RoleDirectives["writer"])
+	writerPrompt := withRoleDirective(assets.BuildWriterPrompt(writerTemplate, bundle.Voice, bundle.Styles[cfg.Style]), cfg.RoleDirectives["writer"])
 
 	restore := &ctxpack.WriterRestorePack{}
 	restore.Refresh(store)
@@ -214,7 +249,7 @@ func BuildWorkers(
 		Model:            writerModel,
 		SystemPrompt:     writerPrompt,
 		Tools:            writerTools,
-		MaxTurns:         30,
+		MaxTurns:         writerTurns,
 		MaxRetries:       subagentMaxRetries,
 		StopAfterTools:   []string{"commit_chapter"},
 		OnMessage:        onMsg,
@@ -226,7 +261,7 @@ func BuildWorkers(
 		ContextManagerFactory: func(model agentcore.ChatModel) agentcore.ContextManager {
 			// 每章按当前 writer 模型重建上下文管理器。
 			window, _ := models.ResolveContextWindow(bootstrap.ModelProvider(model), bootstrap.ModelName(model))
-			return newContextManager(contextManagerConfig{
+			config := contextManagerConfig{
 				Model:         model,
 				ContextWindow: window,
 				ReserveTokens: bootstrap.CompactReserveTokens(window),
@@ -249,7 +284,17 @@ func BuildWorkers(
 					UpdateSummaryPrompt: ctxpack.WriterUpdateSummaryPrompt,
 					TurnPrefixPrompt:    ctxpack.WriterTurnPrefixPrompt,
 				},
-			})
+			}
+			if small {
+				config.SmallModel = true
+				config.Summary.PostSummaryHooks = nil
+				config.ExtraStrategies = []corecontext.Strategy{
+					ctxpack.NewStoreSummaryCompact(ctxpack.StoreSummaryCompactConfig{
+						Store: store, KeepRecentTokens: max(1, window/10), SummaryTokenBudget: max(1, window/16),
+					}),
+				}
+			}
+			return newContextManager(config)
 		},
 	}
 
@@ -257,9 +302,9 @@ func BuildWorkers(
 		Name:                  "editor",
 		Description:           "审阅者：阅读原文，从结构和审美两个层面发现问题",
 		Model:                 editorModel,
-		SystemPrompt:          withRoleDirective(bundle.Prompts.Editor, cfg.RoleDirectives["editor"]),
+		SystemPrompt:          withRoleDirective(editorPrompt, cfg.RoleDirectives["editor"]),
 		Tools:                 editorTools,
-		MaxTurns:              20,
+		MaxTurns:              editorTurns,
 		MaxRetries:            subagentMaxRetries,
 		OnMessage:             onMsg,
 		CacheLastMessage:      "ephemeral",

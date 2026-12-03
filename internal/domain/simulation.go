@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/hansshaw/OpenNovel/internal/utils"
 )
 
 const (
@@ -175,7 +177,7 @@ func CompactSimulationProfile(p *SimulationProfile) *SimulationCompactProfile {
 	for i := 0; i < limit; i++ {
 		files = append(files, p.Corpus.Sources[i].RelativePath)
 	}
-	synthesis := compactSimulationSynthesis(p.Synthesis)
+	synthesis := p.Synthesis.Compact(maxCompactSimulationItems, 0)
 	return &SimulationCompactProfile{
 		Version:          p.Version,
 		UpdatedAt:        p.UpdatedAt,
@@ -191,7 +193,21 @@ func CompactSimulationProfile(p *SimulationProfile) *SimulationCompactProfile {
 	}
 }
 
-func compactSimulationSynthesis(s SimulationSynthesis) SimulationSynthesis {
+// Compact limits each field independently, preserving evidence from every style dimension.
+// A zero character limit retains the complete selected entries.
+func (s SimulationSynthesis) Compact(maxItems, maxRunes int) SimulationSynthesis {
+	compactSimulationItems := func(items []string) []string {
+		if len(items) == 0 {
+			return nil
+		}
+		out := append([]string(nil), items[:min(len(items), max(0, maxItems))]...)
+		if maxRunes > 0 {
+			for i, text := range out {
+				out[i] = utils.TruncateRunes(text, maxRunes)
+			}
+		}
+		return out
+	}
 	return SimulationSynthesis{
 		Style: SimulationStyle{
 			NarrativeVoice: compactSimulationItems(s.Style.NarrativeVoice),
@@ -238,19 +254,6 @@ func compactSimulationSynthesis(s SimulationSynthesis) SimulationSynthesis {
 			Editor:    compactSimulationItems(s.RoleGuidance.Editor),
 		},
 	}
-}
-
-func compactSimulationItems(items []string) []string {
-	if len(items) == 0 {
-		return nil
-	}
-	limit := len(items)
-	if limit > maxCompactSimulationItems {
-		limit = maxCompactSimulationItems
-	}
-	out := make([]string, limit)
-	copy(out, items[:limit])
-	return out
 }
 
 func MergeSimulationSynthesis(a, b SimulationSynthesis) SimulationSynthesis {

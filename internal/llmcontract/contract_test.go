@@ -341,3 +341,28 @@ func TestExecuteExposesModelErrorStopReason(t *testing.T) {
 		t.Fatalf("错误终止不应作为 JSON 错误重问，calls=%d", model.calls)
 	}
 }
+
+type localExecutionModel struct{ *executionModel }
+
+func (*localExecutionModel) SmallModelMode() bool { return true }
+
+func TestSmallModelCorrectionsKeepSourceAndLatestError(t *testing.T) {
+	model := &localExecutionModel{&executionModel{responses: []string{"{}", "{}", `{"action":"a","reason":"fixed"}`}}}
+	_, err := Execute(t.Context(), model, Request[map[string]any]{Contract: testContract(), SystemPrompt: "判断", Payload: "原始材料"})
+	if err != nil || model.calls != 3 || len(model.messages) != 2 {
+		t.Fatal(model.calls, model.messages, err)
+	}
+	msg := model.messages[1].TextContent()
+	if !strings.Contains(msg, "原始材料") || !strings.Contains(msg, "$.action") {
+		t.Fatal(msg)
+	}
+}
+
+func TestSmallModelStopsAfterTwoUnsuccessfulCorrections(t *testing.T) {
+	model := &localExecutionModel{&executionModel{responses: []string{"{}", "{}", "{}"}}}
+	_, err := Execute(t.Context(), model, Request[map[string]any]{Contract: testContract(), SystemPrompt: "校验", Payload: "原文"})
+	var failure *Failure
+	if !errors.As(err, &failure) || failure.Kind != FailureContract || model.calls != 3 {
+		t.Fatal(model.calls, err)
+	}
+}

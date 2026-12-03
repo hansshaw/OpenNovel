@@ -79,4 +79,9 @@ func (m *usageTrackedModel) GenerateStream(ctx context.Context, msgs []agentcore
 	return m.inner.GenerateStream(ctx, msgs, tools, opts...)
 }
 
+func (m *usageTrackedModel) SmallModelMode() bool {
+	profile, ok := m.inner.(interface{ SmallModelMode() bool })
+	return ok && profile.SmallModelMode()
+}
+
 func (m *usageTrackedModel) SupportsTools() bool { return m.inner.SupportsTools() }

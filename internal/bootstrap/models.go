@@ -237,8 +237,7 @@ func (ms *ModelSet) Swap(role, provider, model string) error {
 	if !ok {
 		return fmt.Errorf("provider %q is not configured: %w", provider, errs.ErrConfig)
 	}
-	limit, _ := ms.config.ResolveMaxOutputTokens(provider, model)
-	next, err := createRuntimeModel(provider, model, pc, limit, make(map[string]agentcore.ChatModel), ms.requestJournal, ms.config.AcquireModelRequest, ms.requestLifecycle)
+	next, err := ms.config.createRuntimeModel(provider, model, pc, make(map[string]agentcore.ChatModel), ms.requestJournal, ms.config.AcquireModelRequest, ms.requestLifecycle)
 	if err != nil {
 		return fmt.Errorf("切换模型失败: %w", err)
 	}
@@ -428,7 +427,7 @@ func NewModelSet(cfg Config) (*ModelSet, error) {
 	defaultPC := cfg.DefaultProviderConfig()
 	defaultLimit, defaultLimitSource := cfg.ResolveMaxOutputTokens(cfg.Provider, cfg.ModelName)
 	LogOutputLimitChoice("default", cfg.ModelName, defaultLimit, defaultLimitSource)
-	defaultModel, err := createRuntimeModel(cfg.Provider, cfg.ModelName, defaultPC, defaultLimit, cache, journal, cfg.AcquireModelRequest, lifecycle)
+	defaultModel, err := cfg.createRuntimeModel(cfg.Provider, cfg.ModelName, defaultPC, cache, journal, cfg.AcquireModelRequest, lifecycle)
 	if err != nil {
 		return nil, fmt.Errorf("default model: %w", err)
 	}
@@ -451,8 +450,7 @@ func NewModelSet(cfg Config) (*ModelSet, error) {
 		if !ok {
 			return nil, fmt.Errorf("role %s references unknown provider %q: %w", role, rc.Provider, errs.ErrConfig)
 		}
-		limit, _ := cfg.ResolveMaxOutputTokens(rc.Provider, rc.Model)
-		m, err := createRuntimeModel(rc.Provider, rc.Model, pc, limit, cache, journal, cfg.AcquireModelRequest, lifecycle)
+		m, err := cfg.createRuntimeModel(rc.Provider, rc.Model, pc, cache, journal, cfg.AcquireModelRequest, lifecycle)
 		if err != nil {
 			return nil, fmt.Errorf("role %s model: %w", role, err)
 		}
@@ -468,8 +466,7 @@ func NewModelSet(cfg Config) (*ModelSet, error) {
 			if !ok {
 				return nil, fmt.Errorf("role %s fallback references unknown provider %q: %w", role, fallback.Provider, errs.ErrConfig)
 			}
-			limit, _ := cfg.ResolveMaxOutputTokens(fallback.Provider, fallback.Model)
-			fm, err := createRuntimeModel(fallback.Provider, fallback.Model, fpc, limit, cache, journal, cfg.AcquireModelRequest, lifecycle)
+			fm, err := cfg.createRuntimeModel(fallback.Provider, fallback.Model, fpc, cache, journal, cfg.AcquireModelRequest, lifecycle)
 			if err != nil {
 				return nil, fmt.Errorf("role %s fallback %s/%s: %w", role, fallback.Provider, fallback.Model, err)
 			}
@@ -495,10 +492,19 @@ func createModelFromConfig(providerKey, model string, pc ProviderConfig, maxOutp
 	if len(journals) > 0 {
 		journal = journals[0]
 	}
-	return createRuntimeModel(providerKey, model, pc, maxOutput, cache, journal, nil)
+	return createRuntimeModel(providerKey, model, pc, maxOutput, 0, cache, journal, nil)
 }
 
-func createRuntimeModel(providerKey, model string, pc ProviderConfig, maxOutput int, cache map[string]agentcore.ChatModel, journal *modelrequest.Journal, acquire func(context.Context, string) (func(), error), lifecycles ...*modelRequestLifecycle) (agentcore.ChatModel, error) {
+func (cfg Config) createRuntimeModel(providerKey, model string, pc ProviderConfig, cache map[string]agentcore.ChatModel, journal *modelrequest.Journal, acquire func(context.Context, string) (func(), error), lifecycle *modelRequestLifecycle) (agentcore.ChatModel, error) {
+	output, _ := cfg.ResolveMaxOutputTokens(providerKey, model)
+	window := 0
+	if cfg.SmallModelMode {
+		window, _ = cfg.ResolveContextWindow(providerKey, model)
+	}
+	return createRuntimeModel(providerKey, model, pc, output, window, cache, journal, acquire, lifecycle)
+}
+
+func createRuntimeModel(providerKey, model string, pc ProviderConfig, maxOutput, window int, cache map[string]agentcore.ChatModel, journal *modelrequest.Journal, acquire func(context.Context, string) (func(), error), lifecycles ...*modelRequestLifecycle) (agentcore.ChatModel, error) {
 	cacheKey := fmt.Sprintf("%s|%s|%d", providerKey, model, maxOutput)
 	if m, ok := cache[cacheKey]; ok {
 		return m, nil
@@ -555,6 +561,7 @@ func createRuntimeModel(providerKey, model string, pc ProviderConfig, maxOutput 
 	limited := newOutputLimitedModel(observed, providerKey, model, maxOutput)
 	if wrapper, ok := limited.(*outputLimitedModel); ok {
 		wrapper.acquireRequest = acquire
+		wrapper.smallModelWindow = window
 	}
 	cache[cacheKey] = limited
 	return limited, nil
@@ -570,6 +577,7 @@ type outputLimitedModel struct {
 	provider             string
 	model                string
 	limit                int
+	smallModelWindow     int
 	streamRetryNotBefore atomic.Int64
 	acquireRequest       func(context.Context, string) (func(), error)
 }
@@ -592,12 +600,16 @@ func (m *outputLimitedModel) callOptions(opts []agentcore.CallOption) []agentcor
 }
 
 func (m *outputLimitedModel) Generate(ctx context.Context, messages []agentcore.Message, tools []agentcore.ToolSpec, opts ...agentcore.CallOption) (*agentcore.LLMResponse, error) {
+	opts, err := m.requestOptions(ctx, messages, tools, opts)
+	if err != nil {
+		return nil, err
+	}
 	release, err := m.acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	return m.ChatModel.Generate(ctx, messages, tools, m.callOptions(opts)...)
+	return m.ChatModel.Generate(ctx, messages, tools, opts...)
 }
 
 func (m *outputLimitedModel) acquire(ctx context.Context) (func(), error) {
@@ -608,7 +620,11 @@ func (m *outputLimitedModel) acquire(ctx context.Context) (func(), error) {
 }
 
 func (m *outputLimitedModel) GenerateStream(ctx context.Context, messages []agentcore.Message, tools []agentcore.ToolSpec, opts ...agentcore.CallOption) (<-chan agentcore.StreamEvent, error) {
-	return m.streamWithPolicy(ctx, messages, tools, m.callOptions(opts)...)
+	opts, err := m.requestOptions(ctx, messages, tools, opts)
+	if err != nil {
+		return nil, err
+	}
+	return m.streamWithPolicy(ctx, messages, tools, opts...)
 }
 
 func (m *outputLimitedModel) ProviderName() string {

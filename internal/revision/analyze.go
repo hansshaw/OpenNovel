@@ -55,11 +55,18 @@ func Analyze(ctx context.Context, model agentcore.ChatModel, systemPrompt string
 	if strings.TrimSpace(systemPrompt) == "" {
 		return domain.RevisionAnalysis{}, fmt.Errorf("revision prompt is required")
 	}
-	payload, err := json.Marshal(map[string]any{
+	if local, ok := model.(interface{ SmallModelMode() bool }); ok && local.SmallModelMode() {
+		return analyzeSmallRevision(ctx, model, systemPrompt, change, previous, downstream)
+	}
+	return analyzePayload(ctx, model, systemPrompt, change.Chapter, map[string]any{
 		"chapter": change.Chapter, "previous_facts": previous.Facts,
 		"revised_content": change.After, "changed_excerpt": changedExcerpt(change.Before, change.After),
 		"downstream_summaries": downstream,
 	})
+}
+
+func analyzePayload(ctx context.Context, model agentcore.ChatModel, systemPrompt string, chapter int, fields map[string]any) (domain.RevisionAnalysis, error) {
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return domain.RevisionAnalysis{}, err
 	}
@@ -76,7 +83,7 @@ func Analyze(ctx context.Context, model agentcore.ChatModel, systemPrompt string
 		},
 	})
 	if err != nil {
-		return domain.RevisionAnalysis{}, fmt.Errorf("分析第 %d 章修订: %w", change.Chapter, err)
+		return domain.RevisionAnalysis{}, fmt.Errorf("分析第 %d 章修订: %w", chapter, err)
 	}
 	analysis.Facts.Feedback = analysis.OutlineImpact
 	return analysis, nil

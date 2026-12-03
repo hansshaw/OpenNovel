@@ -17,6 +17,13 @@ import (
 
 const configDirName = ".ainovel"
 
+// A missing mode inherits the lower configuration layer. An explicit false
+// overrides a global small-model preference when the desktop saves a project.
+type configFile struct {
+	Config
+	Mode *bool `json:"small_model_mode,omitempty"`
+}
+
 // DefaultConfigPath 返回全局配置文件路径 ~/.ainovel/config.json。
 func DefaultConfigPath() string {
 	home, err := os.UserHomeDir()
@@ -84,7 +91,7 @@ func LoadConfig() (Config, error) {
 		case err != nil:
 			slog.Warn("全局配置解析失败，已忽略（可被项目级覆盖）", "module", "config", "path", p, "err", err)
 		case found:
-			cfg = global
+			cfg = global.Config
 		}
 	}
 
@@ -95,7 +102,10 @@ func LoadConfig() (Config, error) {
 		return cfg, fmt.Errorf("项目级配置 ./.ainovel/config.json 解析失败（请检查 JSON 语法）: %w", err)
 	}
 	if found {
-		cfg = mergeConfig(cfg, project)
+		cfg = mergeConfig(cfg, project.Config)
+		if project.Mode != nil {
+			cfg.SmallModelMode = *project.Mode
+		}
 	}
 
 	return cfg, nil
@@ -105,13 +115,13 @@ func LoadConfig() (Config, error) {
 //   - 文件不存在 → (zero, false, nil)，由调用方决定用默认/上层值
 //   - 文件存在但解析失败 → 返回错误（不再静默吞掉——否则用户的配置"配了不生效"
 //     却无从排查，正是 issue #37 的根因）
-func loadOptionalJSON(path string) (Config, bool, error) {
+func loadOptionalJSON(path string) (configFile, bool, error) {
 	cfg, err := loadJSONFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return Config{}, false, nil
+			return configFile{}, false, nil
 		}
-		return Config{}, false, err
+		return configFile{}, false, err
 	}
 	return cfg, true, nil
 }
@@ -119,20 +129,24 @@ func loadOptionalJSON(path string) (Config, bool, error) {
 // LoadConfigFile 读取单个 JSON 配置文件，支持 // 行注释。
 // 不做任何合并，仅返回该文件自身的配置。文件不存在时返回错误。
 func LoadConfigFile(path string) (Config, error) {
-	return loadJSONFile(path)
+	file, err := loadJSONFile(path)
+	return file.Config, err
 }
 
 // loadJSONFile 读取 JSON 配置文件，支持 // 行注释。
 // 文件不存在时返回错误（由调用方决定是否忽略）。
-func loadJSONFile(path string) (Config, error) {
+func loadJSONFile(path string) (configFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return Config{}, err
+		return configFile{}, err
 	}
 	cleaned := stripJSONComments(data)
-	var cfg Config
+	var cfg configFile
 	if err := json.Unmarshal(cleaned, &cfg); err != nil {
-		return Config{}, fmt.Errorf("parse %s: %w", path, err)
+		return configFile{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if cfg.Mode != nil {
+		cfg.SmallModelMode = *cfg.Mode
 	}
 	return cfg, nil
 }
@@ -269,18 +283,15 @@ func CloneConfig(cfg Config) Config {
 // 只动 providers 段，绝不触碰顶层 provider/model 选择——“当前用哪个”归 /model。
 // 目标不存在时创建最小配置；目标损坏时拒绝覆盖。
 func SaveProviderConfig(path string, provider string, pc ProviderConfig) error {
-	target, found, err := loadOptionalJSON(path)
+	target, _, err := loadOptionalJSON(path)
 	if err != nil {
 		return err
-	}
-	if !found {
-		target = Config{}
 	}
 	if target.Providers == nil {
 		target.Providers = make(map[string]ProviderConfig)
 	}
 	target.Providers[provider] = pc
-	return SaveConfig(path, target)
+	return saveConfigFile(path, target)
 }
 
 // stripJSONComments 去除 JSON 中的 // 行注释，跟踪引号状态避免误删字符串内容。
@@ -358,6 +369,10 @@ func WriteStartupError(msg string) string {
 
 // SaveConfig 将配置写入指定路径（JSON 格式，缩进美化）。
 func SaveConfig(path string, cfg Config) error {
+	return saveConfigFile(path, configFile{Config: cfg, Mode: &cfg.SmallModelMode})
+}
+
+func saveConfigFile(path string, cfg configFile) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
